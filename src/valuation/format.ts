@@ -97,7 +97,7 @@ export function fmt(x: number | null | undefined): string {
 }
 
 /**
- * Format a ratio as a percentage (`f"{x:.2%}"` by default, or `decimals=1` for `f"{x:.1%}"`).
+ * Format a ratio as a percentage (two decimal places by default, or `decimals=1`).
  * Shifts the exact decimal expansion of `x` without multiplying by 100 in binary floating point.
  */
 export function pct(x: number | null | undefined, decimals = 2): string {
@@ -114,14 +114,14 @@ export function pct(x: number | null | undefined, decimals = 2): string {
   return neg ? `-${body}` : body;
 }
 
-/** Format a finite number with explicit sign (`f"{x:+.2f}"`). */
+/** Format a finite number with an explicit sign and two decimal places. */
 export function fmtSigned(x: number, decimals = 2): string {
   const neg = x < 0 || Object.is(x, -0);
   const body = fixedHalfEvenAbs(Math.abs(x), decimals);
   return neg ? `-${body}` : `+${body}`;
 }
 
-/** Format a number in general format (`f"{x:g}"`, 6 significant digits, no trailing zeros). */
+/** Format a number with up to 6 significant digits and no trailing zeros. */
 export function fmtGeneral(x: number): string {
   if (!Number.isFinite(x)) return "—";
   if (x === 0) return Object.is(x, -0) ? "-0" : "0";

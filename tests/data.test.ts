@@ -130,11 +130,11 @@ describe("symbols & decimal rounding", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Ported 21 Edge-Case Scenarios from research/test_data.py
+// 21 market-data edge-case scenarios
 // ---------------------------------------------------------------------------
 
-describe("MarketDataAdapter — 21 edge-case scenarios from research/test_data.py", () => {
-  // 1. test_search_aliases_and_ambiguity
+describe("MarketDataAdapter — 21 edge-case scenarios", () => {
+  // 1. search aliases and ambiguity
   it("1. search resolves Chinese aliases, normalization, and ambiguity", async () => {
     const adapter = createMarketDataAdapter({ yahoo: createFakeYahoo(), secUserAgent: null });
     expect((await adapter.search("美光"))[0].symbol).toBe("MU");
@@ -145,7 +145,7 @@ describe("MarketDataAdapter — 21 edge-case scenarios from research/test_data.p
     expect(new Set(google.map((r) => r.symbol))).toEqual(new Set(["GOOG", "GOOGL"]));
   });
 
-  // 2. test_search_skips_malformed_quotes
+  // 2. search skips malformed quotes
   it("2. search skips malformed upstream Yahoo quotes", async () => {
     const good = { quoteType: "EQUITY", symbol: "ORCL", longname: "Oracle" };
     const quotes = [null, 1, { ...good, symbol: 12 }, { ...good, longname: [1] }, good];
@@ -158,7 +158,7 @@ describe("MarketDataAdapter — 21 edge-case scenarios from research/test_data.p
     ]);
   });
 
-  // 3. test_peer_faults_only_retry_bad_quotes (6 bad_time cases)
+  // 3. peer faults only retry bad quotes (6 bad_time cases)
   it.each(["bad", true, -1, Number.NaN, 1e100, {}])(
     "3. peer faults only retry bad/incomplete quotes (bad_time=%j)",
     async (badTime) => {
@@ -200,7 +200,7 @@ describe("MarketDataAdapter — 21 edge-case scenarios from research/test_data.p
     },
   );
 
-  // 4. test_comparables_distinguish_losses_missing_estimates_and_quote_failures
+  // 4. comparables distinguish losses, missing estimates, and quote failures
   it("4. comparables distinguish losses, missing estimates, cross-currency, and empty selection", async () => {
     const perCode: Record<string, Record<string, unknown>> = {
       AMD: { trailingEps: 3, enterpriseToEbitda: 18 },
@@ -245,7 +245,7 @@ describe("MarketDataAdapter — 21 edge-case scenarios from research/test_data.p
     expect(new Set(Object.keys(empty))).toEqual(new Set(["source", "date", "multiples"]));
   });
 
-  // 5. test_incomplete_company_quote_does_not_block_refresh
+  // 5. incomplete company quote does not block refresh
   it("5. incomplete company quote evicts cache and allows refresh for profile & consensus", async () => {
     const quote: Record<string, unknown> = {
       symbol: "MU",
@@ -290,7 +290,7 @@ describe("MarketDataAdapter — 21 edge-case scenarios from research/test_data.p
     expect(consensus.estimates).toBeUndefined();
   });
 
-  // 6. test_consensus_requires_annual_end_date_and_metric_currency
+  // 6. consensus requires annual end date and metric currency
   it("6. consensus preserves per-period annual endDate, currency, and methodology", async () => {
     const annual = {
       period: "0y",
@@ -336,7 +336,7 @@ describe("MarketDataAdapter — 21 edge-case scenarios from research/test_data.p
     expect(following.currency).toBe("USD");
   });
 
-  // 7. test_yahoo_annual_units_signs_and_missing_values
+  // 7. yahoo annual units, signs, and missing values
   it("7. annual financials normalize units to millions, CapEx positive, delta_nwc sign, and drop empty years", async () => {
     const statements: Partial<Record<StatementKind, StatementTable>> = {
       income_stmt: {
@@ -399,7 +399,7 @@ describe("MarketDataAdapter — 21 edge-case scenarios from research/test_data.p
     });
   });
 
-  // 8. test_quarters_match_periods_without_borrowing_annual_values
+  // 8. quarters match periods without borrowing annual values
   it("8. quarters match exact periods, keep EPS per share, filter future/bad dates, and isolate quarterly errors", async () => {
     const statements: Partial<Record<StatementKind, StatementTable>> = {
       income_stmt: { Revenue: { "2025-08-31": 50e6 } },
@@ -473,7 +473,7 @@ describe("MarketDataAdapter — 21 edge-case scenarios from research/test_data.p
     expect(annual.rows).toEqual(result.rows);
   });
 
-  // 9. test_sec_extends_only_matching_annual_history
+  // 9. SEC extends only matching annual history
   it("9. SEC extends only matching annual history and gracefully falls back on mismatch or timeout", async () => {
     const income: StatementTable = {
       Revenue: { "2024-08-31": 10e6, "2025-08-31": 11e6 },
@@ -549,7 +549,7 @@ describe("MarketDataAdapter — 21 edge-case scenarios from research/test_data.p
     expect(timedOut).toEqual(yahooOnly);
   });
 
-  // 10. test_sec_latest_quarter_reaches_report_without_mixing_ytd
+  // 10. SEC latest quarter reaches report without mixing YTD
   it("10. SEC derives Q4 (FY-9M) and Q2 cashflow (6M-Q1), respects 10-Q/A revisions, and never differences EPS", async () => {
     const yahoo = createFakeYahoo({
       statement: async (_sym, kind): Promise<StatementTable | null> => {
@@ -637,7 +637,7 @@ describe("MarketDataAdapter — 21 edge-case scenarios from research/test_data.p
     expect(result.source).toContain("10-Q");
   });
 
-  // 11. test_statement_fault_keeps_income_and_other_statement
+  // 11. statement fault keeps income and other statement
   it.each(["cashflow", "balance_sheet", "both"] as const)(
     "11. statement fault (%s) keeps income and other statements and recovers on retry",
     async (missingMode) => {
@@ -689,7 +689,7 @@ describe("MarketDataAdapter — 21 edge-case scenarios from research/test_data.p
     },
   );
 
-  // 12. test_income_is_required
+  // 12. income statement is required
   it.each<StatementTable | null>([null, {}, { OtherLine: { "2025": 1 } }])(
     "12. income statement is required (income=%j)",
     async (income) => {
@@ -737,7 +737,7 @@ describe("MarketDataAdapter — 21 edge-case scenarios from research/test_data.p
     return { clock, bars, metadata, history, adapter };
   }
 
-  // 13. test_repair_missing_close_before_computing_windows
+  // 13. repair missing close before computing windows
   it("13. repairs missing latest close with exact half-up rounding before computing windows", async () => {
     const { bars, adapter, clock } = buildMissingCloseFixture();
     const result = await adapter.fetchPrices("MU");
@@ -762,7 +762,7 @@ describe("MarketDataAdapter — 21 edge-case scenarios from research/test_data.p
     expect(withNaT.warning).toContain("2026-12-22");
   });
 
-  // 14. test_reject_unconfirmed_close_and_retry (8 invalid overrides)
+  // 14. reject unconfirmed close and retry (8 invalid overrides)
   it.each<Record<string, unknown>>([
     { regularMarketTime: new Date("2026-12-22T20:59:00Z") },
     { regularMarketTime: new Date("2026-12-22T22:00:00Z") },
@@ -799,7 +799,7 @@ describe("MarketDataAdapter — 21 edge-case scenarios from research/test_data.p
     expect(calls).toBe(2);
   });
 
-  // 15. test_repair_respects_request_start_and_regular_session_end
+  // 15. repair respects request start and regular session end
   it("15. close repair respects request start time and regular session end", async () => {
     const { metadata, history, clock } = buildMissingCloseFixture();
     metadata.regularMarketTime = 1797973201; // 2026-12-22T21:00:01Z
@@ -820,7 +820,7 @@ describe("MarketDataAdapter — 21 edge-case scenarios from research/test_data.p
     }
   });
 
-  // 16. test_prices_exclude_unconfirmed_close_and_nonfinite
+  // 16. prices exclude unconfirmed close and nonfinite values
   it("16. prices exclude unconfirmed today bar and non-finite close", async () => {
     const clock = createFakeClock({ now: new Date("2026-12-23T18:00:00Z") });
     const days = ["2026-12-21", "2026-12-22", "2026-12-23"];
@@ -846,7 +846,7 @@ describe("MarketDataAdapter — 21 edge-case scenarios from research/test_data.p
     expect(result.technicals).toEqual([]);
   });
 
-  // 17. test_unavailable_price_metadata_keeps_only_past_days
+  // 17. unavailable price metadata keeps only past days
   it.each<unknown>([
     null,
     [],
@@ -886,7 +886,7 @@ describe("MarketDataAdapter — 21 edge-case scenarios from research/test_data.p
     expect(calls).toBe(2);
   });
 
-  // 18. test_only_confirmed_same_session_close_in_exchange_timezone
+  // 18. only confirmed same-session close in exchange timezone
   it("18. accepts today bar only for confirmed same-session close in exchange timezone (Pacific/Kiritimati)", async () => {
     // 2026-12-23T12:00:00Z is 2026-12-24T02:00:00+14:00 in Pacific/Kiritimati!
     const now = new Date("2026-12-23T12:00:00Z");
@@ -930,7 +930,7 @@ describe("MarketDataAdapter — 21 edge-case scenarios from research/test_data.p
     }
   });
 
-  // 19. test_bad_and_duplicate_bars_do_not_extend_windows
+  // 19. bad and duplicate bars do not extend windows
   it("19. bad, future, non-numeric, and duplicate bars do not extend windows and trigger warning", async () => {
     let calls = 0;
     const clock = createFakeClock({ now: new Date("2026-12-23T12:00:00Z") });
@@ -968,7 +968,7 @@ describe("MarketDataAdapter — 21 edge-case scenarios from research/test_data.p
     expect(calls).toBe(2);
   });
 
-  // 20. test_price_windows_exclude_today_and_use_prior_volume
+  // 20. price windows exclude today and use prior volume
   it("20. price windows exclude unconfirmed today bar and compute prior-20d breakout & median volume", async () => {
     const clock = createFakeClock({ now: new Date("2026-12-23T06:00:00Z") }); // 2026-12-23 in CN
     const days = calendarRangeIso("2026-12-23", 22);
@@ -1013,7 +1013,7 @@ describe("MarketDataAdapter — 21 edge-case scenarios from research/test_data.p
     expect(withoutVol.technicals).toEqual(rows.slice(0, -1));
   });
 
-  // 21. test_error_not_cached
+  // 21. errors are not cached
   it("21. errors are not cached, concurrent calls deduplicate, clones isolate mutations, and TTL expires at 300s", async () => {
     const clock = createFakeClock({ monotonicMs: 100_000 });
     let incomeCalls = 0;

@@ -1,7 +1,7 @@
 /**
  * Tests for the OpenAI `/responses` LLM adapter (`src/adapters/llm/responses.ts`).
- * Covers all test cases from `research/test_web.py` plus Strict Structured Outputs
- * with automatic 400/422 graceful fallback and HTTP/transport error taxonomy.
+ * Covers hosted web_search isolation, Strict Structured Outputs
+ * with automatic 400/422 graceful fallback, and HTTP/transport error taxonomy.
  */
 
 import { describe, expect, it, vi } from "vitest";

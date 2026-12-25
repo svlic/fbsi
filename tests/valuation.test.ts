@@ -86,7 +86,7 @@ function assertSingleTableMatch(
   if ("after" in exp) expect(act!.after, `${ctx} after`).toBe(exp.after);
 }
 
-describe("Python Golden Oracle — 82 Exact Cases", () => {
+describe("Golden Oracle — 82 Exact Cases", () => {
   it("contains all 82 oracle test cases", () => {
     const total =
       oracle.calculate_cases.length +
@@ -378,7 +378,7 @@ describe("Python Golden Oracle — 82 Exact Cases", () => {
           expect(actual.latest_quarter).toBeUndefined();
         }
 
-        // Python uses empty `{}` (falsy) when cycle fails/null; TS omits `cycle` so `if (v.cycle)` stays falsy & schema-valid.
+        // Omit `cycle` when the fixture has none, so `if (v.cycle)` stays falsy and the schema stays valid.
         const expCycleHasData = exp.cycle && Object.keys(exp.cycle).length > 0;
         if (!expCycleHasData) {
           expect(actual.cycle).toBeUndefined();

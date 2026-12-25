@@ -286,7 +286,7 @@ describe("SQLite Storage Adapter — CRUD, permissions, settings & prompt valida
       expect(store.getJob("j-done")?.status).toBe("Completed");
       expect(store.getJob("nonexistent")).toBeNull();
 
-      // Reject NaN/Infinity like Python allow_nan=False
+      // Reject NaN/Infinity in persisted JSON
       const badJob = makeJob("j-bad", "Pending", "2026-12-24T10:00:00+08:00");
       badJob.steps.profile = {
         title: "t",
@@ -351,7 +351,7 @@ describe("SQLite Storage Adapter — CRUD, permissions, settings & prompt valida
     }
   });
 
-  it("validates, persists, resets prompt overrides matching research/prompts.py rules", () => {
+  it("validates, persists, and resets prompt overrides", () => {
     const tmp = makeTempDir();
     const store = openSqliteStore(tmp, undefined, {
       defaultPrompts: {

@@ -1,7 +1,6 @@
 {
   "meta": {
-    "generator": "research.valuation (Python)",
-    "python_version": "3.12.16",
+    "generator": "fbsi.valuation",
     "case_counts": {
       "calculate": 26,
       "calculate_dcf": 8,
@@ -8328,7 +8327,7 @@
         "wacc": 0.1,
         "g": 0.02
       },
-      "error": "1 validation error for DCFInputs\n  Value error, 固定比率 DCF 不支持资本开支/收入超过 100%，须设定正常化目标 [type=value_error, input_value={'revenue_base': 1000.0, ...res_outstanding': 100.0}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.14/v/value_error"
+      "error": "固定比率 DCF 不支持资本开支/收入超过 100%，须设定正常化目标"
     }
   ],
   "solve_for_implied_growth_cases": [

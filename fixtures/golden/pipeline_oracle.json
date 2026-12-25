@@ -1,7 +1,6 @@
 {
   "meta": {
-    "generator": "research.workflow.compose (Python)",
-    "python_version": "3.12.16",
+    "generator": "fbsi.workflow.compose",
     "snapshot_count": 4,
     "note": "subtitle ends with runtime generation timestamp '生成于 YYYY-MM-DD HH:MM'; all sections, tables, charts, citations, title, headline, and subtitle prefix are deterministic."
   },

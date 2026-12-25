@@ -330,7 +330,7 @@ describe("Pipeline Oracle E2E Cross-Language Parity (ORCL, MU, REGB, BIOX)", () 
     ).length;
 
     it(`recomputes valuation, composes report, and exports html/docx/md cleanly for ${symbol} (${snapshot.id})`, async () => {
-      // 1. Deterministic valuation parity against Python golden oracle
+      // 1. Deterministic valuation parity against the golden oracle
       const storedValuation = snapshot.d.valuation as ValuationOutput;
       const computedValuation = calculateValuationFromDeps(snapshot.d);
       expect(valuationNumbersEqual(computedValuation, storedValuation)).toBe(true);

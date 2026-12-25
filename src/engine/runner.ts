@@ -1,6 +1,6 @@
 /**
  * Composable single-step analyst runner with per-step search budgets, depth limits,
- * FOLLOW_UP scheduling, timeout/complexity splitting (fixing runner.py:466 budget bug),
+ * FOLLOW_UP scheduling, timeout/complexity splitting (per-step search budgets),
  * Strict Structured Outputs, Retry-After handling, partial field preservation,
  * and full raw LLM trace capture.
  */
@@ -664,7 +664,7 @@ export async function analyzeStep(
           state.events.push(event);
         }
 
-        // BUG FIX (runner.py:466): pass per-step `maxSearches` instead of global `MAX_SEARCHES`!
+        // Pass per-step `maxSearches` instead of the global search budget.
         if (
           action === "split" &&
           (deferFollowUp(state, current) ||

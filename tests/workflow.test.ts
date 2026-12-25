@@ -1,7 +1,7 @@
 /**
  * Comprehensive tests for vertical step slices, prompt registry, context assembly,
  * single-step runner (including budget enforcement fix & trace capture),
- * 12-node DAG executor, ReportDoc v2 compiler (verified against all 4 Python
+ * 12-node DAG executor, ReportDoc v2 compiler (verified against all 4
  * golden oracle pipeline snapshots), and offline Replay CLI.
  */
 
@@ -504,7 +504,7 @@ describe("Context assembly & consistent 600-char note truncation (Drift #3)", ()
 });
 
 describe("Single-step runner: follow-ups, splitting budget bug fix, Retry-After, and trace", () => {
-  it("enforces per-step search budget on split (fixing runner.py:466 bug!)", async () => {
+  it("enforces per-step search budget on split", async () => {
     const { clock } = createFakeClock();
     const steps = createInitialSteps();
     const job: JobRecord = {
@@ -863,9 +863,9 @@ describe("12-node DAG executor", () => {
   });
 });
 
-describe("ReportDoc v2 compiler verified against Python Golden Oracle pipeline snapshots", () => {
+describe("ReportDoc v2 compiler verified against golden oracle pipeline snapshots", () => {
   it.each(PIPELINE_ORACLE.snapshots)(
-    "matches Python golden oracle report structure for snapshot '$id'",
+    "matches golden oracle report structure for snapshot '$id'",
     (snap) => {
       const { clock } = createFakeClock("2026-12-24T21:00:00+08:00");
       const compiled = composeReport(snap.job, snap.d, { clock });
