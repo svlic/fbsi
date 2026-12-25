@@ -27,7 +27,7 @@ export const ExportFormatSchema = z.enum(EXPORT_FORMATS);
 // Settings, Prompts & Job Query
 // ---------------------------------------------------------------------------
 
-export const BudgetValueSchema = z.number().int().min(1).max(6);
+export const BudgetValueSchema = z.number().int().min(1).max(8);
 
 const EndpointUrlSchema = z
   .string()
@@ -186,6 +186,7 @@ export const MarketPricesSchema = z.object({
   technicals: z.array(z.array(z.string())).optional(),
   monthly_volume: z.record(z.string(), finiteNumber()).optional(),
   recent: z.array(PriceBarSchema).optional(),
+  early_close_note: z.string().optional(),
   warning: z.string().optional(),
 });
 export type MarketPrices = z.infer<typeof MarketPricesSchema>;
@@ -212,6 +213,10 @@ export const PeerMultiplesSchema = z.object({
   ev_ebitda: finiteNumber().positive().optional(),
   ev_sales: finiteNumber().positive().optional(),
   forward_ev_sales: finiteNumber().positive().optional(),
+  revenue_growth: finiteNumber().optional(),
+  gross_margin: finiteNumber().optional(),
+  operating_margin: finiteNumber().optional(),
+  roe: finiteNumber().optional(),
 });
 export type PeerMultiples = z.infer<typeof PeerMultiplesSchema>;
 
@@ -230,6 +235,11 @@ export const ConsensusEstimateSchema = z.object({
   basis: z.string(),
   eps: finiteNumber().optional(),
   revenue: finiteNumber().optional(),
+  analysts: z.number().int().positive().optional(),
+  eps_low: finiteNumber().optional(),
+  eps_high: finiteNumber().optional(),
+  revenue_low: finiteNumber().optional(),
+  revenue_high: finiteNumber().optional(),
 });
 export type ConsensusEstimate = z.infer<typeof ConsensusEstimateSchema>;
 

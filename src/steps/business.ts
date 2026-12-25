@@ -18,13 +18,25 @@ export const BUSINESS_FIELDS: Readonly<Record<string, FieldSpec>> = {
     kind: "prose",
     name: "company",
     description:
-      "先概述公司业务板块构成、客户与收费机制及盈利引擎，再解释最新季报或中报中哪些业务贡献增量利润及管理层资本配置逻辑",
-    maxChars: 450,
+      "补齐公司战略沿革、重大并购与产品迭代时间线，按业务说明客户、收费与收入确认条件、成本与利润来源（区分单芯片/单品销售与整机/系统交付对收入、毛利率及现金占用的差异），并评价核心管理层稳定性、关键人物依赖、近8—12季指引偏差、大股东/高管持股增减持与薪酬激励一致性",
+    maxChars: 900,
   },
   segments: {
     kind: "table",
     name: "segments",
     columns: ["业务或产品", "谁付费、如何收费", "最新报告期表现与同比", "跟踪指标"],
+    minRows: 0,
+    maxRows: 8,
+  },
+  customers: {
+    kind: "table",
+    name: "customers",
+    columns: [
+      "核心客户或项目",
+      "规划与确定采购规模",
+      "交付、验收、收入与回款节奏",
+      "集中度、融资、权证或取消条款风险",
+    ],
     minRows: 0,
     maxRows: 8,
   },
@@ -39,16 +51,16 @@ export const BUSINESS_FIELDS: Readonly<Record<string, FieldSpec>> = {
     kind: "prose",
     name: "events",
     description:
-      "按时间对照近期关键经营事件、单季实际兑现及中长期（1-3年）业绩展望/指引/订单与产能爬坡路径，区分公告、预期和推断",
-    maxChars: 450,
+      "按时间对照近期关键经营事件、单季实际兑现与中长期（1—3年）收入/订单/产能爬坡路径，明确剔除集中交付后的真实内生增长，严格区分公告、确定采购、规划意向、管理层指引与自主推断",
+    maxChars: 900,
   },
 };
 
 export const businessStep: StepSlice = {
   key: "business",
   focus: [
-    "核查最新分部披露、增长来源与1-3年中长期指引",
-    "核查影响定价的产品、订单或项目爬坡时间线",
+    "核查公司沿革、分部商业模式（含单品与整机差异）、增长来源与管理层治理/历史指引偏差",
+    "逐户核查核心大客户订单到回款时间线、权证/集中度/取消条款及1—3年中长期爬坡路径",
   ],
   fields: BUSINESS_FIELDS,
 
@@ -63,9 +75,15 @@ export const businessStep: StepSlice = {
   },
 
   formatInstructions(fields) {
-    if ("findings" in fields) {
-      return "findings 对 topic_sources 的每个标题原样填一行，没有分配则返回 []。证据列必须引用该标题对应的网页编号。用同口径数据检验问题，解释影响的方向与机制。证据不足时写明已查到什么、还缺什么、暂不能得出的结论。其余正文不重复专题。";
+    let out = "";
+    if ("customers" in fields) {
+      out +=
+        "customers 逐户列示核心大客户或重大项目从规划意向、确定采购（PO）、交付、验收到收入确认与回款的时间节点，注明前五大客户集中度、融资能力、供应商融资、取消条款、交叉投资及权证折扣；无大客户披露或面向分散零售客户时返回 [] 并在 company/events 说明。";
     }
-    return "";
+    if ("findings" in fields) {
+      out +=
+        "findings 对 topic_sources 的每个标题原样填一行，没有分配则返回 []。证据列必须引用该标题对应的网页编号。用同口径数据检验问题，解释影响的方向与机制。证据不足时写明已查到什么、还缺什么、暂不能得出的结论。其余正文不重复专题。";
+    }
+    return out;
   },
 };

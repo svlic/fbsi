@@ -6,9 +6,11 @@
 
 import type { ValuationMethod } from "../shared/constants.js";
 import {
+  type ConsensusEstimate,
   type ConsensusSnapshot,
   CycleModelSchema,
   type CycleOutput,
+  DCFInputsSchema,
   FilingSchema,
   type FinancialRow,
   type FinancialSnapshot,
@@ -27,7 +29,7 @@ import {
   disclosed,
   runCycle,
 } from "./cycle.js";
-import { runDcf, ttmBase } from "./dcf.js";
+import { runDcf, solveForImpliedGrowth, ttmBase } from "./dcf.js";
 import {
   classifyMethod,
   consecutiveQuarters,
@@ -101,9 +103,23 @@ function buildTrailingPeTable(
 function buildHistoryTables(
   rows: readonly NormalizedFinancialRow[],
   currency: string,
+  operatingIncomes?: readonly (number | null)[],
 ): TableBlock[] {
+  const useOpInc =
+    Array.isArray(operatingIncomes) &&
+    operatingIncomes.length === rows.length &&
+    operatingIncomes.every((v) => v !== null);
   const profits: string[][] = [
-    ["财年末", "收入", "同比", "EBIT", "营业利润率", "净利润", "同比", "净利率"],
+    [
+      "财年末",
+      "收入",
+      "同比",
+      useOpInc ? "营业利润（GAAP）" : "EBIT",
+      useOpInc ? "GAAP 营业利润率" : "营业利润率",
+      "净利润",
+      "同比",
+      "净利率",
+    ],
   ];
   const flows: string[][] = [
     ["财年末", "经营现金流", "经营现金流/净利", "资本开支", "自由现金流", "折旧摊销", "ΔNWC"],
@@ -111,10 +127,12 @@ function buildHistoryTables(
   const balance: string[][] = [["财年末", "现金", "债务", "净负债", "股数（百万）"]];
 
   let prev: NormalizedFinancialRow | null = null;
-  for (const row of rows) {
+  for (let idx = 0; idx < rows.length; idx++) {
+    const row = rows[idx]!;
     const year = row.year;
     const rev = row.revenue;
     const ni = row.net_income;
+    const opProfit = useOpInc ? operatingIncomes![idx]! : row.ebit;
     const end = parseIsoDate(year);
     const prior = prev ? parseIsoDate(prev.year) : null;
     if (!(end && prior && daysBetween(end, prior) >= 350 && daysBetween(end, prior) <= 380)) {
@@ -125,8 +143,8 @@ function buildHistoryTables(
       year,
       fmt(rev),
       pct(diff(ratio(rev, prev?.revenue), 1)),
-      fmt(row.ebit),
-      pct(ratio(row.ebit, rev)),
+      fmt(opProfit),
+      pct(ratio(opProfit, rev)),
       fmt(ni),
       pct(diff(ratio(ni, prev?.net_income), 1)),
       pct(ratio(ni, rev)),
@@ -181,6 +199,186 @@ function buildLatestQuarterLine(
   return `最新单季（截至 ${latest.year}）：${metric}。`;
 }
 
+function buildForwardCrossCheckTable(
+  row: NormalizedFinancialRow,
+  quarters: readonly FinancialRow[],
+  quote: IsoDate | null,
+  price: number,
+  currency: string,
+  consensus: Partial<ConsensusSnapshot> | Record<string, unknown> | null | undefined,
+  fwdTargetMultiple: number,
+  fwdMetricYear: number,
+  fwdMethod: ForwardMethodKey,
+): TableBlock | null {
+  const [ttm] = ttmBase(row, quarters, quote, { allowHighCapex: true, allowNegativeEbit: true });
+  const base = ttm ?? row;
+  const baseLabel = ttm ? `滚动四季（截至 ${ttm.year} TTM）` : `最新财年（${row.year}）`;
+
+  const shares = toNumber(base.shares);
+  if (shares === null || shares <= 0) return null;
+  const mktCap = price * shares;
+  const cash = toNumber(base.cash);
+  const debt = toNumber(base.debt);
+  const minority = toNumber(base.minority_interest) ?? 0;
+  const netDebt = cash !== null && debt !== null ? debt - cash : null;
+  const ev = netDebt !== null ? mktCap + netDebt + minority : null;
+
+  const checkRows: string[][] = [["交叉验证维度", "测算值", "口径与说明"]];
+
+  checkRows.push([
+    `现价估算市值（百万 ${currency}）`,
+    fmt(mktCap),
+    `${baseLabel}股数 ${fmt(shares)} 百万股 × 现价 ${fmt(price)} ${currency}`,
+  ]);
+
+  const rev = toNumber(base.revenue);
+  const ebit = toNumber(base.ebit);
+  const da = toNumber(base.da);
+  if (ev !== null && ebit !== null && da !== null && ebit + da > 0) {
+    checkRows.push([
+      "EV / EBITDA",
+      `${fmt(ev / (ebit + da))} 倍`,
+      `${baseLabel} EBITDA ${fmt(ebit + da)} 百万 ${currency}`,
+    ]);
+  }
+  if (ev !== null && rev !== null && rev > 0) {
+    checkRows.push([
+      "EV / 销售额",
+      `${fmt(ev / rev)} 倍`,
+      `${baseLabel} 收入 ${fmt(rev)} 百万 ${currency}`,
+    ]);
+  }
+
+  const ocf = toNumber(base.ocf);
+  const capex = toNumber(base.capex);
+  if (ocf !== null && capex !== null) {
+    const fcf = ocf - capex;
+    checkRows.push([
+      "自由现金流收益率（FCF Yield）",
+      pct(fcf / mktCap),
+      `${baseLabel} FCF ${fmt(fcf)} 百万 ${currency} ÷ 估算市值`,
+    ]);
+  }
+
+  // PEG cross-check using multi-year consensus estimates when 2+ years with positive EPS exist
+  const rawEstimates =
+    consensus &&
+    typeof consensus === "object" &&
+    Array.isArray((consensus as Record<string, unknown>).estimates)
+      ? ((consensus as Record<string, unknown>).estimates as ConsensusEstimate[])
+      : [];
+  const sameCcyEps = rawEstimates
+    .filter((e) => e && e.currency === currency && typeof e.eps === "number" && e.eps > 0)
+    .sort((a, b) => a.year - b.year);
+  if (fwdMethod === "forward_pe" && sameCcyEps.length >= 2) {
+    const e0 = sameCcyEps[0]!;
+    const e1 = sameCcyEps[sameCcyEps.length - 1]!;
+    const span = e1.year - e0.year;
+    if (span >= 1 && e1.eps! > e0.eps!) {
+      const cagr = (e1.eps! / e0.eps!) ** (1 / span) - 1;
+      if (cagr > 0.01) {
+        const peg = fwdTargetMultiple / (cagr * 100);
+        checkRows.push([
+          `目标倍数隐含 PEG（FY${fwdMetricYear}）`,
+          fmt(peg),
+          `目标 ${fmt(fwdTargetMultiple)} 倍 ÷ 共识 FY${e0.year}–FY${e1.year} EPS 复合增速 ${pct(cagr)}`,
+        ]);
+      }
+    }
+  }
+
+  // Independent Reverse-DCF sanity check (benchmark WACC=10%, g=3%, tax=15%)
+  if (
+    rev !== null &&
+    rev > 0 &&
+    ebit !== null &&
+    da !== null &&
+    capex !== null &&
+    netDebt !== null &&
+    ebit + da > 0
+  ) {
+    const parsedDcf = DCFInputsSchema.safeParse({
+      revenue_base: rev,
+      ebitda_margin: (ebit + da) / rev,
+      da_pct_revenue: da / rev,
+      capex_pct_revenue: capex / rev,
+      nwc_pct_revenue: Math.min(0.5, Math.max(-0.2, (toNumber(base.delta_nwc) ?? 0) / rev)),
+      tax_rate: 0.15,
+      net_debt: netDebt,
+      ...(minority > 0 ? { minority_interest: minority } : {}),
+      shares_outstanding: shares,
+    });
+    if (parsedDcf.success) {
+      const revDcf = solveForImpliedGrowth(parsedDcf.data, price, 0.1, 0.03);
+      if (revDcf) {
+        checkRows.push([
+          "反向 DCF 隐含 5 年收入年增（参考）",
+          pct(revDcf[0]),
+          `按 ${baseLabel} 利润率/资本强度，WACC 10%、g 3%、税率 15% 反推现价所需增速`,
+        ]);
+      }
+    }
+  }
+
+  if (checkRows.length <= 2) return null;
+  return {
+    slot: "forward_crosscheck",
+    title: "多维度交叉验证（EV/EBITDA、FCF收益率、PEG与反向DCF参考）",
+    rows: checkRows,
+    note: "交叉验证用于检验远期目标倍数是否脱离现金流与隐含增长现实，不替代主估值方法。",
+  };
+}
+
+function appendAccountingAndCapitalNotes(
+  statements: readonly Record<string, unknown>[],
+  quarters: readonly FinancialRow[],
+  currency: string,
+  notes: string[],
+): void {
+  // 1. Reconcile GAAP Operating Income vs vendor EBIT whenever both exist and diverge materially
+  const latestQ =
+    quarters.length > 0 ? (quarters[quarters.length - 1] as Record<string, unknown>) : null;
+  const latestA = statements.length > 0 ? statements[statements.length - 1]! : null;
+  const checkDivergence = (label: string, r: Record<string, unknown> | null): string | null => {
+    if (!r) return null;
+    const op = toNumber(r.operating_income);
+    const eb = toNumber(r.ebit);
+    if (op === null || eb === null) return null;
+    const gap = op - eb;
+    if (Math.abs(gap) <= 0.02 * Math.max(Math.abs(op), Math.abs(eb), 1)) return null;
+    return `${label}（${String(r.year ?? "")}）GAAP 营业利润 ${fmt(op)} 与数据商 EBIT ${fmt(eb)} 百万 ${currency} 相差 ${fmt(gap)}（数据商 EBIT 含非经营损益/公允价值变动等，经营趋势须以 GAAP 营业利润为准）`;
+  };
+  const divParts = [
+    checkDivergence("最新单季", latestQ),
+    checkDivergence("最新年报", latestA),
+  ].filter((x): x is string => Boolean(x));
+  if (divParts.length > 0) {
+    notes.push(`【利润口径差异】${divParts.join("；")}。`);
+  }
+
+  // 2. Capital return reference (ROE / pre-tax ROIC) when operating_income & common_equity exist
+  if (latestA) {
+    const op = toNumber(latestA.operating_income);
+    const ni = toNumber(latestA.net_income);
+    const eq = toNumber(latestA.common_equity);
+    const debt = toNumber(latestA.debt);
+    const cash = toNumber(latestA.cash);
+    if (op !== null && ni !== null && eq !== null && eq > 0) {
+      const roe = ni / eq;
+      const parts = [`最新财年（${latestA.year}）期末 ROE ${pct(roe)}`];
+      if (debt !== null && cash !== null) {
+        const investedCapital = eq + debt - cash;
+        if (investedCapital > 0) {
+          parts.push(`近似税前 ROIC（GAAP营业利润÷投入资本）${pct(op / investedCapital)}`);
+        }
+      }
+      notes.push(
+        `【资本回报参考】${parts.join("，")}（基于期末资产负债表静态口径，须结合增量资本回报与资本成本对照）。`,
+      );
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Main Valuation Orchestrator
 // ---------------------------------------------------------------------------
@@ -226,7 +424,8 @@ export function calculate(
     };
   }
 
-  const tables = buildHistoryTables(rows, currency);
+  const operatingIncomes = statements.map((r) => toNumber(r.operating_income));
+  const tables = buildHistoryTables(rows, currency, operatingIncomes);
   const row = rows[rows.length - 1]!;
   const safePrices: Record<string, unknown> =
     prices && typeof prices === "object" && !Array.isArray(prices)
@@ -283,6 +482,16 @@ export function calculate(
 
       if (row.shares !== null && row.shares > 0) {
         const cap = price * row.shares;
+        const eligibleQ = eligibleQuarters(quarters, quote);
+        const newestQWithShares = [...eligibleQ]
+          .reverse()
+          .find(
+            (q) => toNumber(q.shares) !== null && (q.shares as number) > 0 && q.year > row.year,
+          );
+        const qShareNote =
+          newestQWithShares && Math.abs((newestQWithShares.shares as number) - row.shares) > 0.5
+            ? `最新季报（${newestQWithShares.year}）期末普通股 ${fmt(newestQWithShares.shares)} 百万股，对应估算市值 ${fmt(price * (newestQWithShares.shares as number))} 百万 ${currency}；上表按年报期末股数 ${fmt(row.shares)} 百万股计算。`
+            : undefined;
         tables.push({
           slot: "current_multiples",
           title: "现价倍数（最新财年，非滚动口径）",
@@ -296,12 +505,15 @@ export function calculate(
               fmt(ratio(cap, row.revenue)),
             ],
           ],
+          ...(qShareNote ? { note: qShareNote } : {}),
         });
         notes.push(
           "【市值口径】估算市值=行情日股价×财报股数，未调整其后股本变动；市盈率与市销率分别除以全年净利和收入。",
         );
       }
     }
+
+    appendAccountingAndCapitalNotes(statements, eligibleQuarters(quarters, quote), currency, notes);
 
     const rawLatest = statements[statements.length - 1]!;
     const method = classifyMethod(profile, rawLatest);
@@ -373,6 +585,22 @@ export function calculate(
         metrics.peer_multiple = fwd.peerMultiple;
         metrics.forward_metric = fwd.forwardMetric;
         metrics.metric_year = fwd.metricYear;
+        if (price !== null && price > 0) {
+          const crossCheck = buildForwardCrossCheckTable(
+            row,
+            quarters,
+            quote,
+            price,
+            currency,
+            consensus,
+            fwd.targetMultiple,
+            fwd.metricYear,
+            selected as ForwardMethodKey,
+          );
+          if (crossCheck) {
+            tables.push(crossCheck);
+          }
+        }
       }
     } else if (
       selected !== undefined &&

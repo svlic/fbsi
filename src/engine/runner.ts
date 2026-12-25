@@ -99,8 +99,8 @@ export function searchLimit(
   if (step === "quality" && methodFor(data, valuationHooks) === "cycle") {
     // Cycle DCF schedules 2 dedicated search units alongside topic searches.
     limit = Math.max(limit, 5);
-  } else if (step === "industry") {
-    // Industry schedules a dedicated broker & peer valuation-methodology search alongside topic searches.
+  } else if (step === "industry" || step === "business" || step === "quality") {
+    // Dedicated deep-research units alongside topic searches.
     limit = Math.max(limit, 4);
   }
   return Math.min(MAX_SEARCHES, Math.max(1, limit));
@@ -420,10 +420,19 @@ export async function analyzeStep(
     state.requests = 0;
     state.draft = {};
 
-    if (step === "industry") {
+    if (step === "business") {
       state.units.push(
         createUnit(
-          "检索最新财报后3至6家署名券商及研究机构对本标的的估值方法、目标价与核心假设（注明PE/EV-EBITDA/EV-Sales/PB/SOTP/DCF及预测年份与倍数），并核查同业及该行业常用主流估值方法与适用条件",
+          "核查公司战略沿革、重大并购与产品迭代，单品与整机商业模式对毛利及现金占用的差异，核心大客户从规划到回款的订单进度（含集中度/权证/取消条款），以及管理层稳定性、近8—12季指引偏差、大股东/高管持股变动与薪酬一致性",
+          0,
+          null,
+          { dedicated: true },
+        ),
+      );
+    } else if (step === "industry") {
+      state.units.push(
+        createUnit(
+          "检索最新财报后3至6家署名券商及研究机构对本标的的估值方法、目标价与核心假设（注明PE/EV-EBITDA/EV-Sales/PB/SOTP/DCF及预测年份与倍数），并核查3/5/10年历史估值分位与分组同业（增速/毛利率/ROIC/现金流率对齐）的常用主流估值方法与适用条件",
           0,
           null,
           { dedicated: true },
@@ -431,9 +440,11 @@ export async function analyzeStep(
       );
     } else if (step === "review") {
       state.units = [
-        createUnit("核查核心风险、上行催化与估值方法复核"),
         createUnit(
-          "检索最新财报后4至6家署名券商及研究机构的评级、目标价、估值方法与核心假设",
+          "核查外部宏观与地缘压力测试（利率/出口限制/地缘风险/关税/能源）、核心反方论证（商业回报不足/资本开支见顶/自研替代/价格竞争/整机稀释毛利）、上行催化与估值方法复核",
+        ),
+        createUnit(
+          "检索最新财报后4至6家署名券商及研究机构的评级、目标价、估值方法与核心假设（区分原报与媒体转述）",
           0,
           null,
           { dedicated: true },
@@ -442,10 +453,19 @@ export async function analyzeStep(
     } else if (step === "quality" && methodFor(data, valHooks) === "cycle") {
       for (const question of [
         "用年报和行情复盘前两轮完整周期及本轮，查量价、毛利率峰值持续期、库存天数、扩产、EPS、FCF、股价领先期及高低点PE/PB，检验低PE是否预示回落",
-        "查公司最新季报原表，核对年报后各单季收入、EBIT、折旧、资本开支、营运资金增加、期末现金、债务和普通股数及下季指引。核对产品份额、锁价和返还条款、投产与维护预算、折旧寿命、回购限制及正常化再投资依据",
+        "查公司最新季报原表，核对年报后各单季收入、GAAP营业利润与EBIT差异、折旧、资本开支、营运资金增加、期末现金、债务和普通股数及下季指引。核对产品份额、锁价和返还条款、投产与维护预算、折旧寿命、回购限制及正常化再投资依据",
       ]) {
         state.units.push(createUnit(question, 0, null, { dedicated: true }));
       }
+    } else if (step === "quality") {
+      state.units.push(
+        createUnit(
+          "核查最新10-Q/10-K的GAAP与非GAAP调节表（股权激励、并购摊销、客户权证冲减、分部与集团费用）、数据商EBIT与GAAP营业利润差额、单季与累计FCF转化及应收账龄/期后回款、ROIC与股本桥，以及分业务新增收入桥与3—5年三表联动预测依据",
+          0,
+          null,
+          { dedicated: true },
+        ),
+      );
     }
   } else {
     state.rounds ??= [];

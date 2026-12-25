@@ -130,6 +130,61 @@ export function splitCitationSegments(
   return segments;
 }
 
+const TRACKING_QUERY_PARAMS = new Set([
+  "utm_source",
+  "utm_medium",
+  "utm_campaign",
+  "utm_term",
+  "utm_content",
+  "utm_id",
+  "fbclid",
+  "gclid",
+  "msclkid",
+  "srsltid",
+  "ref",
+  "mc_cid",
+  "mc_eid",
+  "_hsenc",
+  "_hsmi",
+]);
+
+/**
+ * Canonicalize a citation URL for deduplication:
+ * - Normalizes scheme & host case and removes default ports
+ * - Strips URL fragments (`#page=3`, `#section`) so citations to the same document merge
+ * - Removes common tracking query parameters and sorts remaining query keys
+ * - Strips redundant trailing slashes on non-root paths
+ */
+export function canonicalizeCitationUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    parsed.hash = "";
+    const kept: Array<[string, string]> = [];
+    for (const [k, v] of parsed.searchParams.entries()) {
+      const lower = k.toLowerCase();
+      if (TRACKING_QUERY_PARAMS.has(lower) || lower.startsWith("utm_")) {
+        continue;
+      }
+      kept.push([k, v]);
+    }
+    kept.sort((a, b) =>
+      a[0] === b[0] ? (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0) : a[0] < b[0] ? -1 : 1,
+    );
+    parsed.search = "";
+    for (const [k, v] of kept) {
+      parsed.searchParams.append(k, v);
+    }
+    if (parsed.pathname.length > 1 && parsed.pathname.endsWith("/")) {
+      parsed.pathname = parsed.pathname.replace(/\/+$/, "");
+    }
+    return parsed.toString();
+  } catch {
+    return trimmed;
+  }
+}
+
 /**
  * Collect all web citation links from the selected workflow steps' search rounds.
  */

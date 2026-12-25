@@ -372,6 +372,10 @@ export function createLiveYahooTransport(): YahooTransport {
         priceToBook: quote.priceToBook ?? keyStats.priceToBook,
         targetMeanPrice: financialData.targetMeanPrice,
         numberOfAnalystOpinions: financialData.numberOfAnalystOpinions,
+        revenueGrowth: financialData.revenueGrowth,
+        grossMargins: financialData.grossMargins,
+        operatingMargins: financialData.operatingMargins,
+        returnOnEquity: financialData.returnOnEquity,
       };
     },
 
@@ -620,7 +624,78 @@ function emptyRequiredFields(): Record<string, null> {
 // Prices & Technicals
 // ---------------------------------------------------------------------------
 
-function computeTechnicals(bars: PriceBar[]): string[][] {
+export interface EarlyCloseInfo {
+  label: string;
+  hours: number;
+  normalHours: number;
+}
+
+/**
+ * Detect shortened/early-close trading sessions (e.g., US 13:00 ET holiday eve half-days
+ * like Dec 24, Jul 3, Black Friday, or HK holiday eves, or metadata-reported short sessions)
+ * so full-day volume ratios are never misread as "weak volume".
+ */
+export function detectEarlyCloseSession(
+  isoDate: string,
+  tz: string,
+  metadata?: Record<string, unknown>,
+): EarlyCloseInfo | null {
+  const normalMinutes = tz === "America/New_York" ? 390 : tz === "Asia/Hong_Kong" ? 330 : null;
+
+  // 1. Check live exchange trading period metadata when it matches the bar date.
+  const ctp =
+    metadata && isRecord(metadata.currentTradingPeriod) ? metadata.currentTradingPeriod : null;
+  const regular = ctp && isRecord(ctp.regular) ? ctp.regular : null;
+  if (regular && normalMinutes !== null) {
+    const start = parseTimestamp(regular.start);
+    const end = parseTimestamp(regular.end);
+    if (start && end && end.getTime() > start.getTime()) {
+      const startParts = toZonedParts(start, tz);
+      const endParts = toZonedParts(end, tz);
+      if (startParts.isoDate === isoDate && endParts.isoDate === isoDate) {
+        const spanMin = (end.getTime() - start.getTime()) / 60_000;
+        if (spanMin >= 60 && spanMin < normalMinutes * 0.8) {
+          const pad = (n: number) => String(n).padStart(2, "0");
+          const tzTag = tz === "America/New_York" ? "美东" : "港股";
+          return {
+            label: `${tzTag} ${pad(endParts.hour)}:${pad(endParts.minute)} 提前收盘`,
+            hours: spanMin / 60,
+            normalHours: normalMinutes / 60,
+          };
+        }
+      }
+    }
+  }
+
+  // 2. Deterministic holiday early-close schedule for US (Nasdaq/NYSE) and HKEX.
+  const parsed = parseIsoDate(isoDate);
+  if (!parsed) return null;
+  const weekday = isoWeekday(isoDate); // 0=Mon..4=Fri
+  if (weekday >= 5) return null;
+  const month = Number(isoDate.slice(5, 7));
+  const day = Number(isoDate.slice(8, 10));
+
+  if (tz === "America/New_York") {
+    if (month === 12 && day === 24) {
+      return { label: "平安夜美东 13:00 提前收盘", hours: 3.5, normalHours: 6.5 };
+    }
+    if (month === 7 && day === 3) {
+      return { label: "独立日前夕美东 13:00 提前收盘", hours: 3.5, normalHours: 6.5 };
+    }
+    // Day after US Thanksgiving (4th Thursday of Nov -> Friday on Nov 23..29).
+    if (month === 11 && weekday === 4 && day >= 23 && day <= 29) {
+      return { label: "感恩节次日美东 13:00 提前收盘", hours: 3.5, normalHours: 6.5 };
+    }
+  } else if (tz === "Asia/Hong_Kong") {
+    if ((month === 12 && day === 24) || (month === 12 && day === 31)) {
+      return { label: "节前港股 12:00 提前收盘半日市", hours: 2.5, normalHours: 5.5 };
+    }
+  }
+
+  return null;
+}
+
+function computeTechnicals(bars: PriceBar[], earlyClose: EarlyCloseInfo | null = null): string[][] {
   const rows: string[][] = [["指标", "数值", "交易日或比较基准"]];
   const last = bars[bars.length - 1];
   for (const days of [10, 20, 60] as const) {
@@ -654,11 +729,20 @@ function computeTechnicals(bars: PriceBar[]): string[][] {
     const last21 = bars.slice(-21);
     if (last21.every((b) => b.Volume !== null && b.Volume !== undefined && b.Volume > 0)) {
       const baseline = median(prior.map((b) => b.Volume!));
-      rows.push([
-        "当日成交量（股）",
-        formatComma(last.Volume!, 0),
-        `此前 20 日中位数 ${formatComma(baseline, 0)} 股的 ${(last.Volume! / baseline).toFixed(2)} 倍`,
-      ]);
+      const rawRatio = last.Volume! / baseline;
+      if (earlyClose) {
+        rows.push([
+          "当日成交量（股，提前收盘半日市）",
+          formatComma(last.Volume!, 0),
+          `此前 20 日全天中位数 ${formatComma(baseline, 0)} 股的 ${rawRatio.toFixed(2)} 倍（${earlyClose.label}，仅 ${earlyClose.hours.toFixed(1)}/${earlyClose.normalHours.toFixed(1)} 小时，缺分时基准不可直接判定缩量）`,
+        ]);
+      } else {
+        rows.push([
+          "当日成交量（股）",
+          formatComma(last.Volume!, 0),
+          `此前 20 日中位数 ${formatComma(baseline, 0)} 股的 ${rawRatio.toFixed(2)} 倍`,
+        ]);
+      }
     }
   }
   return rows.length > 1 ? rows : [];
@@ -810,6 +894,22 @@ function extractRatios(quote: Record<string, unknown>): Omit<PeerMultiples, "dat
       out[k] = v;
     }
   }
+  const fundamentalMap: Record<
+    "revenue_growth" | "gross_margin" | "operating_margin" | "roe",
+    number | null
+  > = {
+    revenue_growth: safeFloat(quote.revenueGrowth),
+    gross_margin: safeFloat(quote.grossMargins),
+    operating_margin: safeFloat(quote.operatingMargins),
+    roe: safeFloat(quote.returnOnEquity),
+  };
+  for (const [k, v] of Object.entries(fundamentalMap) as Array<
+    ["revenue_growth" | "gross_margin" | "operating_margin" | "roe", number | null]
+  >) {
+    if (v !== null && Number.isFinite(v)) {
+      out[k] = v;
+    }
+  }
   return out;
 }
 
@@ -842,7 +942,15 @@ function parseAnnualEstimates(module: unknown): ConsensusEstimate[] {
     const end = parseIsoDate(endIso);
     if (!end) continue;
 
-    const values: { eps?: number; revenue?: number } = {};
+    const values: {
+      eps?: number;
+      revenue?: number;
+      analysts?: number;
+      eps_low?: number;
+      eps_high?: number;
+      revenue_low?: number;
+      revenue_high?: number;
+    } = {};
     const currencies = new Set<string>();
     for (const [name, field] of [
       ["earnings", "eps"],
@@ -856,6 +964,21 @@ function parseAnnualEstimates(module: unknown): ConsensusEstimate[] {
       if (val !== null) {
         currencies.add(currency);
         values[field] = field === "eps" ? val : val / 1e6;
+        const low = extractAvgValue(estimate.low);
+        const high = extractAvgValue(estimate.high);
+        if (low !== null) {
+          values[field === "eps" ? "eps_low" : "revenue_low"] = field === "eps" ? low : low / 1e6;
+        }
+        if (high !== null) {
+          values[field === "eps" ? "eps_high" : "revenue_high"] =
+            field === "eps" ? high : high / 1e6;
+        }
+        if (field === "eps") {
+          const cnt = extractAvgValue(estimate.numberOfAnalysts);
+          if (cnt !== null && Number.isInteger(cnt) && cnt > 0) {
+            values.analysts = cnt;
+          }
+        }
       }
     }
 
@@ -863,7 +986,7 @@ function parseAnnualEstimates(module: unknown): ConsensusEstimate[] {
       const currency = currencies.values().next().value!;
       let label = `Yahoo Finance · ${end.iso} 财年分析师均值`;
       if (values.eps !== undefined) {
-        label += `（EPS ${basis}）`;
+        label += `（EPS ${basis}${values.analysts ? `，${values.analysts}位分析师` : ""}）`;
       }
       estimates.push({
         year: end.year,
@@ -1325,16 +1448,20 @@ export function createMarketDataAdapter(deps: MarketDataAdapterDeps = {}): Marke
       source += `；${latest} 日线缺收盘价，以当日常规交易收盘报价补齐（已核对日内区间）`;
     }
 
+    const earlyClose = detectEarlyCloseSession(latest, tz, metadata);
     const result: MarketPrices = {
       price,
       monthly_volume: monthlyVolume,
       recent,
       currency,
       history,
-      technicals: computeTechnicals(bars),
+      technicals: computeTechnicals(bars, earlyClose),
       date: latest,
       source,
     };
+    if (earlyClose) {
+      result.early_close_note = `${latest} 为${earlyClose.label}（仅 ${earlyClose.hours.toFixed(1)}/${earlyClose.normalHours.toFixed(1)} 小时），缺分时累计量基准时不得仅凭全天量比判定缩量或弱势，须待完整交易日复核。`;
+    }
 
     const warnings: string[] = [];
     if (!result.currency) {
@@ -1444,7 +1571,19 @@ export function createMarketDataAdapter(deps: MarketDataAdapterDeps = {}): Marke
         continue;
       }
       const quoteDate = toZonedParts(stamp, CN_FIXED_TZ).isoDate;
-      result[peerCode] = `${quoteDate} · 滚动市盈率 ${trailing}，预期市盈率 ${forward}`;
+      const metricBits: string[] = [];
+      if (ratios.revenue_growth !== undefined) {
+        metricBits.push(`收入增速 ${formatSignedPercent(ratios.revenue_growth)}`);
+      }
+      if (ratios.gross_margin !== undefined) {
+        metricBits.push(`毛利率 ${(ratios.gross_margin * 100).toFixed(1)}%`);
+      }
+      if (ratios.roe !== undefined) {
+        metricBits.push(`ROE ${(ratios.roe * 100).toFixed(1)}%`);
+      }
+      const fundSuffix = metricBits.length > 0 ? `（${metricBits.join("，")}）` : "";
+      result[peerCode] =
+        `${quoteDate} · 滚动市盈率 ${trailing}，预期市盈率 ${forward}${fundSuffix}`;
       if (Object.keys(ratios).length > 0) {
         result.multiples[peerCode] = { date: quoteDate, ...ratios };
       }

@@ -28,10 +28,12 @@ const STRIP_MATERIAL_FIELDS = new Set(["history", "tables", "recent", "monthly_v
 const DEEP_PRUNE_UPSTREAM = ["business", "industry", "quality"] as const;
 const DEEP_PRUNE_TABLES = [
   "segments",
+  "customers",
   "comparison",
   "capacity",
   "balance",
   "drivers",
+  "reconciliation",
   "cycles",
 ] as const;
 
@@ -82,7 +84,9 @@ function isReviewCoreValuationTable(table: TableBlock): boolean {
       table.slot === "dcf_sensitivity" ||
       table.slot === "trailing_pe" ||
       table.slot === "relative_valuation" ||
-      table.slot === "forward_valuation"
+      table.slot === "forward_valuation" ||
+      table.slot === "forward_sensitivity" ||
+      table.slot === "forward_crosscheck"
     );
   }
   return (
@@ -90,7 +94,9 @@ function isReviewCoreValuationTable(table: TableBlock): boolean {
     table.title.startsWith("每股价值敏感性") ||
     table.title.startsWith("滚动盈利") ||
     table.title.startsWith("同业") ||
-    table.title.includes("估值桥")
+    table.title.includes("估值桥") ||
+    table.title.includes("敏感性矩阵") ||
+    table.title.includes("多维度交叉验证")
   );
 }
 

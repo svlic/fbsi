@@ -12,6 +12,7 @@ import { parseReplayArgs, runReplay } from "../src/cli/replay.js";
 import {
   analyzeStep,
   ancestors,
+  calculateValuationFromDeps,
   checkSnapshot,
   composeReport,
   contextFor,
@@ -293,7 +294,7 @@ describe("Prompt registry & vertical step slices", () => {
       expect(actual!.group).toBe(golden.group);
       expect(actual!.label).toBe(golden.label);
     }
-    expect(actualByKey.get("step.review.strategy")?.default).toContain("每格不超过60字");
+    expect(actualByKey.get("step.review.strategy")?.default).toContain("每格不超过100字");
     expect(actualByKey.get("method.forward_pe")?.group).toBe("估值方法");
     expect(actualByKey.get("method.forward_ev_sales")?.group).toBe("估值方法");
   });
@@ -1173,5 +1174,233 @@ describe("Broker & Peer-Aligned Valuation Selection Workflow", () => {
     expect(valSec!.tables.some((t) => t.title.includes("估值方法论证"))).toBe(true);
     expect(valSec!.tables.some((t) => t.slot === "forward_valuation")).toBe(true);
     expect(valSec!.tables.some((t) => t.slot === "forward_scenarios")).toBe(true);
+    expect(valSec!.tables.some((t) => t.slot === "forward_sensitivity")).toBe(true);
+  });
+
+  it("reconciles quarterly GAAP operating_income vs vendor EBIT, strips duplicate cited lead sentences, deduplicates canonical URLs, and surfaces early-close notes", () => {
+    const [qTables] = quarterlyResults(
+      {
+        currency: "USD",
+        quarters: [
+          {
+            year: "2025-09-30",
+            revenue: 9246,
+            gross_profit: 4780,
+            operating_income: 1270,
+            ebit: 1352,
+            net_income: 1243,
+          },
+          {
+            year: "2026-06-30",
+            revenue: 11536,
+            gross_profit: 6203,
+            operating_income: 1990,
+            ebit: 2588,
+            net_income: 2297,
+          },
+          {
+            year: "2026-09-30",
+            revenue: 13377,
+            gross_profit: 7210,
+            operating_income: 2832,
+            ebit: 1930,
+            net_income: 2428,
+          },
+        ],
+      },
+      "2026-12-24",
+    );
+    expect(qTables).toHaveLength(1);
+    const qTable = qTables[0]!;
+    expect(
+      qTable.rows.some(
+        (r) => r[0] === "营业利润（GAAP）" && r[1] === "2,832.00" && r[3] === "+42.3%",
+      ),
+    ).toBe(true);
+    expect(
+      qTable.rows.some(
+        (r) => r[0] === "EBIT（数据商口径）" && r[1] === "1,930.00" && r[3] === "-25.4%",
+      ),
+    ).toBe(true);
+    expect(qTable.note).toContain("902.00");
+
+    // Plan accepts expanded 6-peer grouped comparables beyond profile.peers
+    const planOut = validateStepOutput(
+      "plan",
+      JSON.stringify({
+        plan: "数据中心增长验证。[plan:1]",
+        topics: [["需求验证", "business", "大客户交付？", "Instinct收入", "高增 [plan:1]"]],
+        comparables: [
+          ["NVDA", "平台龙头 [plan:1]"],
+          ["AVGO", "定制芯片 [plan:1]"],
+          ["MRVL", "定制ASIC [plan:1]"],
+          ["INTC", "x86服务器 [plan:1]"],
+          ["ARM", "CPU架构 [plan:1]"],
+          ["QCOM", "综合设计 [plan:1]"],
+        ],
+      }),
+      { profile: { peers: ["NVDA", "INTC", "AVGO"], source: "Yahoo", date: "2026-12-25" } },
+      { "plan:1": { title: "10-Q" } },
+      SCOPES.plan,
+    );
+    expect(Object.keys(planOut.comparables as Record<string, string>)).toHaveLength(6);
+
+    // Report deduplicates cited lead sentences and canonicalizes duplicate citation URLs (#page / utm_source)
+    const steps = createInitialSteps();
+    steps.plan!.rounds = [
+      {
+        topic: "t",
+        calls: [],
+        citations: {
+          "plan:1": { url: "https://ir.amd.com/q3-2026.pdf#page=1", title: "AMD Q3 PR" },
+        },
+      },
+    ];
+    steps.business!.rounds = [
+      {
+        topic: "b",
+        calls: [],
+        citations: {
+          "business:1": {
+            url: "https://ir.amd.com/q3-2026.pdf?utm_source=x#page=3",
+            title: "AMD Q3 PR p3",
+          },
+        },
+      },
+    ];
+    steps.quality!.rounds = [
+      {
+        topic: "q",
+        calls: [],
+        citations: { "quality:1": { url: "https://sec.gov/10q.htm", title: "10-Q" } },
+      },
+    ];
+    steps.review!.rounds = [
+      {
+        topic: "r",
+        calls: [],
+        citations: { "review:1": { url: "https://sec.gov/10q.htm/", title: "10-Q trailing" } },
+      },
+    ];
+    const fin = {
+      currency: "USD",
+      date: "2025-12-31",
+      source: "Yahoo",
+      rows: [BASE_ROW],
+      quarters: [],
+    };
+    const prices = {
+      price: 481.1,
+      currency: "USD",
+      date: "2026-12-24",
+      source: "Yahoo",
+      history: [["2026-12-24", 481.1]] as [string, number][],
+      technicals: [
+        ["指标", "数值", "交易日或比较基准"],
+        ["当日成交量（股，提前收盘半日市）", "9,152,000", "0.37 倍"],
+      ],
+      early_close_note: "2026-12-24 为平安夜美东 13:00 提前收盘，不可直接判定缩量。",
+    };
+    const d: Record<string, unknown> = {
+      profile: { name: "AMD", industry: "Semiconductors", source: "Yahoo", date: "2026-12-25" },
+      financials: fin,
+      prices,
+      peers: { source: "Yahoo", date: "2026-12-25", multiples: {} },
+      consensus: {
+        source: "Yahoo",
+        date: "2026-12-25",
+        平均目标价: 643.33,
+        "远期 EPS": 17.61,
+        estimates: [{ year: 2027, currency: "USD", basis: "non-GAAP", eps: 17.65, revenue: 96002 }],
+      },
+      plan: { plan: "计划。[plan:1]", topics: [] },
+      business: {
+        company:
+          "AMD的利润增长主要由数据中心驱动。[business:1]\n公司以外包制造为主，聚焦AI与服务器。[business:1]",
+        segments: [],
+        customers: [["OpenAI", "规划6GW", "首批验收待核 [business:1]", "附条件权证摊薄"]],
+        findings: [],
+        events: "交付爬坡。[plan:1]",
+      },
+      industry: {
+        industry: "空间广阔。[plan:1]",
+        competition: "生态迁移壁垒。[plan:1]",
+        method: "none",
+      },
+      quality: {
+        quality: "现金流受备货影响。[quality:1]",
+        reconciliation: [["EBIT与营业利润", "2,832", "非经营项 -902 [quality:1]", "1,930"]],
+        drivers: [],
+        cycles: [],
+        findings: [],
+        forecast: "暂不估值。[quality:1]",
+        method: "none",
+      },
+      review: {
+        abstract: "AI放量待完整交易日复核。[review:1]\n预期差集中在估值倍数而非盈利。[review:1]",
+        risk: "宏观与出口限制。[review:1]",
+        gap: "倍数分歧占主导。[review:1]",
+        brokers: [],
+        technicals: "节前提前收盘待复核。[prices]",
+        pricing: "关注倍数压缩。[valuation]",
+        judgement: "综合判断。[review:1]",
+        checkpoints: [
+          ["指标A", "基准 [review:1]", "阈值", "动作"],
+          ["指标B", "基准 [review:1]", "阈值", "动作"],
+        ],
+        strategy: [
+          ["短线右侧", "突破确认 [prices]", "轻仓", "止损"],
+          ["长期左侧", "回踩买点 [valuation]", "分批", "退出"],
+          ["观望", "待复核 [prices]", "空仓", "取消"],
+        ],
+        calendar: [
+          ["Q+1", "财报 [review:1]", "阈值", "动作"],
+          ["Q+2", "量产 [review:1]", "阈值", "动作"],
+          ["Q+3", "验收 [review:1]", "阈值", "动作"],
+          ["Q+4", "指引 [review:1]", "阈值", "动作"],
+        ],
+      },
+    };
+    d.valuation = calculateValuationFromDeps(d);
+    const job: JobRecord = {
+      schemaVersion: 2,
+      id: "amd-opt-test",
+      symbol: "AMD",
+      name: "AMD",
+      market: "NASDAQ",
+      question: "",
+      mock: false,
+      status: "Completed",
+      start: "2026-12-25T00:00:00+08:00",
+      steps,
+    };
+    const doc = composeReport(job, d);
+
+    // 1. Lead sentence with trailing citation is NOT duplicated in body
+    const bizSec = doc.sections.find((s) => s.title === "AMD的利润增长主要由数据中心驱动");
+    expect(bizSec).toBeDefined();
+    expect(bizSec!.text).not.toContain("AMD的利润增长主要由数据中心驱动。");
+    expect(bizSec!.tables.some((t) => t.title === "核心客户订单与回款跟踪")).toBe(true);
+
+    // 2. Reconciliation table rendered in financial quality section
+    const qualSec = doc.sections.find((s) => s.kicker?.includes("盈利质量"));
+    expect(qualSec?.tables.some((t) => t.title === "会计口径、股本与收入桥调节表")).toBe(true);
+
+    // 3. Consensus per-year estimate rendered in snapshot table
+    const gapSec = doc.sections.find((s) => s.kicker?.includes("市场预期"));
+    const snap = gapSec?.tables.find((t) => t.slot === "snapshot");
+    expect(snap?.rows.some((r) => r[0] === "FY2027 年度一致预期" && r[1].includes("17.65"))).toBe(
+      true,
+    );
+
+    // 4. Early-close note surfaced on technicals section & table
+    const techSec = doc.sections.find((s) => s.kicker?.includes("量价验证"));
+    expect(techSec?.text).toContain("提前收盘");
+    expect(techSec?.tables.find((t) => t.slot === "technicals")?.note).toContain("提前收盘");
+
+    // 5. Duplicate canonical URLs (#page / utm_source / trailing slash) merged to 2 web sources
+    const sourcesSec = doc.sections.find((s) => s.kind === "sources");
+    const webSourceLines = sourcesSec!.text.split("\n").filter((l) => l.includes("https://"));
+    expect(webSourceLines).toHaveLength(2);
   });
 });

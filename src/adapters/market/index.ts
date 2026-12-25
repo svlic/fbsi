@@ -11,6 +11,8 @@ export { defaultPeers, isMemoryProducer, normalizeSymbol } from "./symbols.js";
 export {
   createLiveYahooTransport,
   createMarketDataAdapter,
+  detectEarlyCloseSession,
+  type EarlyCloseInfo,
   type MarketDataAdapterDeps,
   type RawPriceBar,
   type RawPriceHistory,

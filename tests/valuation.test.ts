@@ -729,4 +729,142 @@ describe("Forward multiple valuation (forward_pe & forward_ev_sales) and DCF nor
     expect(bridge?.rows.some((r) => r[0] === "减：少数股东权益")).toBe(true);
     expect(valuationNumbersEqual(out, out)).toBe(true);
   });
+
+  it("emits 2D forward_sensitivity heatmap matrix, hurdle-rate entry ceilings, forward_crosscheck, small-peer warning, and EBIT vs operating_income reconciliation", () => {
+    const amdFinancials = {
+      currency: "USD",
+      date: "2025-12-31",
+      rows: [
+        {
+          year: "2025-12-31",
+          revenue: 34639,
+          gross_profit: 17152,
+          operating_income: 3694,
+          ebit: 4271,
+          net_income: 4335,
+          da: 3004,
+          capex: 974,
+          ocf: 7709,
+          cash: 10552,
+          debt: 3847,
+          shares: 1630,
+          delta_nwc: 2378,
+          common_equity: 62999,
+        },
+      ],
+      quarters: [
+        {
+          year: "2025-12-31",
+          revenue: 10270,
+          operating_income: 1752,
+          ebit: 2110,
+          net_income: 1511,
+          da: 751,
+          capex: 222,
+          ocf: 2600,
+          cash: 10552,
+          debt: 3847,
+          shares: 1630,
+          delta_nwc: 1386,
+        },
+        {
+          year: "2026-03-31",
+          revenue: 10253,
+          operating_income: 1476,
+          ebit: 1641,
+          net_income: 1383,
+          da: 757,
+          capex: 389,
+          ocf: 2955,
+          cash: 12347,
+          debt: 3871,
+          shares: 1630,
+          delta_nwc: -456,
+        },
+        {
+          year: "2026-06-30",
+          revenue: 11536,
+          operating_income: 1990,
+          ebit: 2588,
+          net_income: 2297,
+          da: 765,
+          capex: 808,
+          ocf: 2366,
+          cash: 13111,
+          debt: 4276,
+          shares: 1632,
+          delta_nwc: 730,
+        },
+        {
+          year: "2026-09-30",
+          revenue: 13377,
+          operating_income: 2832,
+          ebit: 1930,
+          net_income: 2428,
+          da: 773,
+          capex: 648,
+          ocf: 1202,
+          cash: 15776,
+          debt: 8916,
+          shares: 1640,
+          delta_nwc: 3357,
+        },
+      ],
+    };
+    const amdConsensus = {
+      平均目标价: 643.33,
+      报价币种: "USD",
+      estimates: [
+        { year: 2026, currency: "USD", basis: "non-GAAP", eps: 8.09, revenue: 52249 },
+        { year: 2027, currency: "USD", basis: "non-GAAP", eps: 17.65, revenue: 96002 },
+      ],
+    };
+    const twoPeers = {
+      multiples: {
+        NVDA: { date: "2026-12-25", forward_pe: 8.52 },
+        INTC: { date: "2026-12-25", forward_pe: 31.81 },
+      },
+    };
+    const out = calculate(
+      { industry: "Semiconductors" },
+      amdFinancials,
+      { price: 481.1, currency: "USD", date: "2026-12-24" },
+      {
+        metric_year: 2027,
+        forward_metric: 17.5,
+        multiple: 30,
+        bear_multiple: 22,
+        bull_multiple: 35,
+        bear_metric: 14.0,
+        bull_metric: 19.7,
+        basis: "分业务收入桥与费用预算校准 [quality:1]",
+      },
+      amdConsensus,
+      twoPeers,
+      "forward_pe",
+    );
+
+    expect(() => ValuationOutputSchema.parse(out)).not.toThrow();
+    const sens = out.tables.find((t) => t.slot === "forward_sensitivity");
+    expect(sens).toBeDefined();
+    expect(sens!.heatmap).toBe(true);
+    expect(sens!.rows.length).toBe(4);
+    expect(sens!.rows[0]!.length).toBe(6);
+
+    const cross = out.tables.find((t) => t.slot === "forward_crosscheck");
+    expect(cross).toBeDefined();
+    expect(cross!.rows.some((r) => r[0].includes("EV / EBITDA"))).toBe(true);
+    expect(cross!.rows.some((r) => r[0].includes("自由现金流收益率"))).toBe(true);
+    expect(cross!.rows.some((r) => r[0].includes("PEG"))).toBe(true);
+
+    const scenarios = out.tables.find((t) => t.slot === "forward_scenarios");
+    expect(scenarios?.note).toContain("买价上限");
+
+    expect(out.warning).toContain("同业有效样本仅 2 家");
+    expect(out.notes).toContain("【利润口径差异】");
+    expect(out.notes).toContain("902.00");
+    expect(out.notes).toContain("【资本回报参考】");
+    const curMult = out.tables.find((t) => t.slot === "current_multiples");
+    expect(curMult?.note).toContain("1,640.00");
+  });
 });

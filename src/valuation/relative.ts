@@ -87,11 +87,18 @@ export interface ForwardScenarioPoint {
   upside: number | null;
 }
 
+export interface HurdleEntryPoint {
+  hurdle: number;
+  maxBuyPrice: number;
+  vsPrice: number | null;
+}
+
 export interface ForwardMultipleComputation {
   key: ForwardMethodKey;
   entry: ForwardInputEntry;
   assumptions: ForwardMultipleAssumptions;
   peerMedian: number | null;
+  smallPeerSample: boolean;
   discountYears: number;
   discountRate: number;
   discountFactor: number;
@@ -100,6 +107,10 @@ export interface ForwardMultipleComputation {
   perShareValue: number;
   impliedMultiple: number | null;
   scenarios: ForwardScenarioPoint[];
+  metricAxis: Array<{ label: string; value: number }>;
+  multipleAxis: number[];
+  sensitivityGrid: (number | null)[][];
+  hurdleEntries: HurdleEntryPoint[];
 }
 
 export interface ForwardMultipleRunOutcome {
@@ -611,6 +622,7 @@ export function computeForwardMultiple(
 
   const peerVals = Object.values(entry.peerSample);
   const peerMedian = peerVals.length > 0 ? median(peerVals) : null;
+  const smallPeerSample = peerVals.length > 0 && peerVals.length < 3;
 
   let impliedMultiple: number | null = null;
   if (price !== null && price > 0) {
@@ -639,6 +651,62 @@ export function computeForwardMultiple(
     };
   });
 
+  // Build 2D sensitivity axes: metric (bear / base / bull, or ±15% when unspecified) × multiple (5 points).
+  const bearM =
+    assumptions.bear_metric != null && assumptions.bear_metric < assumptions.forward_metric
+      ? assumptions.bear_metric
+      : assumptions.forward_metric * 0.85;
+  const bullM =
+    assumptions.bull_metric != null && assumptions.bull_metric > assumptions.forward_metric
+      ? assumptions.bull_metric
+      : assumptions.forward_metric * 1.15;
+  const metricAxis: Array<{ label: string; value: number }> = [
+    {
+      label:
+        assumptions.bear_metric != null && assumptions.bear_metric < assumptions.forward_metric
+          ? `${fmt(bearM)}（悲观）`
+          : `${fmt(bearM)}（−15%）`,
+      value: bearM,
+    },
+    { label: `${fmt(assumptions.forward_metric)}（基准）`, value: assumptions.forward_metric },
+    {
+      label:
+        assumptions.bull_metric != null && assumptions.bull_metric > assumptions.forward_metric
+          ? `${fmt(bullM)}（乐观）`
+          : `${fmt(bullM)}（+15%）`,
+      value: bullM,
+    },
+  ];
+
+  const round1 = (n: number) => Math.round(n * 10) / 10;
+  const rawMultiples = [
+    assumptions.bear_multiple,
+    round1((assumptions.bear_multiple + assumptions.multiple) / 2),
+    assumptions.multiple,
+    round1((assumptions.multiple + assumptions.bull_multiple) / 2),
+    assumptions.bull_multiple,
+  ];
+  const multipleAxis: number[] = [];
+  for (const m of rawMultiples) {
+    if (!multipleAxis.some((existing) => Math.abs(existing - m) < 1e-6)) {
+      multipleAxis.push(m);
+    }
+  }
+  multipleAxis.sort((a, b) => a - b);
+
+  const sensitivityGrid = metricAxis.map((m) =>
+    multipleAxis.map((mult) => evalPoint(m.value, mult).perShare),
+  );
+
+  const hurdleEntries: HurdleEntryPoint[] = [0.15, 0.2].map((hurdle) => {
+    const maxBuyPrice = baseEval.perShare! / (1 + hurdle);
+    return {
+      hurdle,
+      maxBuyPrice,
+      vsPrice: diff(ratio(maxBuyPrice, price), 1),
+    };
+  });
+
   return {
     ok: true,
     computation: {
@@ -646,6 +714,7 @@ export function computeForwardMultiple(
       entry,
       assumptions,
       peerMedian,
+      smallPeerSample,
       discountYears,
       discountRate,
       discountFactor,
@@ -654,6 +723,10 @@ export function computeForwardMultiple(
       perShareValue: baseEval.perShare,
       impliedMultiple,
       scenarios,
+      metricAxis,
+      multipleAxis,
+      sensitivityGrid,
+      hurdleEntries,
     },
   };
 }
@@ -666,12 +739,14 @@ export function presentForwardMultiple(
   tables: TableBlock[],
   summary: string[],
   notes: string[],
+  warnings?: string[],
 ): ForwardMultipleRunOutcome {
   const {
     key,
     entry,
     assumptions,
     peerMedian,
+    smallPeerSample,
     discountYears,
     discountRate,
     discountFactor,
@@ -680,6 +755,10 @@ export function presentForwardMultiple(
     perShareValue,
     impliedMultiple,
     scenarios,
+    metricAxis,
+    multipleAxis,
+    sensitivityGrid,
+    hurdleEntries,
   } = comp;
 
   const isPe = key === "forward_pe";
@@ -731,7 +810,7 @@ export function presentForwardMultiple(
   if (peerMedian !== null) {
     bridgeRows.push([
       `同业${peerLabel}中位数`,
-      `${fmt(peerMedian)} 倍（目标倍数较中位数 ${pct(assumptions.multiple / peerMedian - 1)}）`,
+      `${fmt(peerMedian)} 倍（目标倍数较中位数 ${pct(assumptions.multiple / peerMedian - 1)}${smallPeerSample ? "；样本不足3家仅供参考" : ""}）`,
     ]);
   }
   if (consensusMetric !== null) {
@@ -797,16 +876,50 @@ export function presentForwardMultiple(
       pct(s.upside),
     ]);
   }
+  const hurdleNote = hurdleEntries
+    .map(
+      (h) =>
+        `要求 ${pct(h.hurdle, 0)} 回报对应买价上限 ${fmt(h.maxBuyPrice)} ${currency}${h.vsPrice !== null ? `（较现价 ${pct(h.vsPrice)}）` : ""}`,
+    )
+    .join("；");
   tables.push({
     slot: "forward_scenarios",
     title: `${methodName}情景分析（FY${assumptions.metric_year}）`,
     rows: scenarioRows,
+    note: `悲观/基准/乐观为情景区间（未赋主观概率）。按基准估值倒推：${hurdleNote}。`,
   });
+
+  const sensRows: string[][] = [
+    [
+      isPe
+        ? `FY${assumptions.metric_year} EPS \\ 倍数`
+        : `FY${assumptions.metric_year} 收入 \\ 倍数`,
+      ...multipleAxis.map((m) => `${fmt(m)} 倍`),
+    ],
+  ];
+  for (let i = 0; i < metricAxis.length; i++) {
+    sensRows.push([metricAxis[i]!.label, ...sensitivityGrid[i]!.map((v) => fmt(v))]);
+  }
+  tables.push({
+    slot: "forward_sensitivity",
+    title: `${isPe ? "EPS" : "收入"} × 目标倍数每股估值矩阵（${currency}）`,
+    rows: sensRows,
+    heatmap: true,
+    note: `展示盈利/收入兑现与估值倍数同步变化时的每股价值（${currency}），用于量化倍数回撤风险；基准为 ${fmt(assumptions.forward_metric)} × ${fmt(assumptions.multiple)} 倍 = ${fmt(perShareValue)} ${currency}。`,
+  });
+
+  if (smallPeerSample) {
+    const sampleMsg = `同业有效样本仅 ${Object.keys(entry.peerSample).length} 家，中位数代表性有限，不可仅凭该中位数推断估值溢折价。`;
+    notes.push(`【同业样本提醒】${sampleMsg}`);
+    if (warnings) {
+      warnings.push(sampleMsg);
+    }
+  }
 
   notes.push(
     `【${methodName}口径】锚定 FY${assumptions.metric_year} ${isPe ? "预期 EPS" : "预期收入"} ${fmt(assumptions.forward_metric)} 与目标倍数 ${fmt(assumptions.multiple)} 倍（悲观 ${fmt(assumptions.bear_multiple)} 倍 / 乐观 ${fmt(assumptions.bull_multiple)} 倍）` +
       (discountYears > 0 ? `，按 ${pct(discountRate)} 折现 ${discountYears} 年` : "") +
-      `。定价依据：${assumptions.basis}`,
+      `。${hurdleNote}。定价依据：${assumptions.basis}`,
   );
 
   return {
@@ -836,5 +949,13 @@ export function runForwardMultiple(
     warnings.push(result.warning);
     return null;
   }
-  return presentForwardMultiple(result.computation, price, currency, tables, summary, notes);
+  return presentForwardMultiple(
+    result.computation,
+    price,
+    currency,
+    tables,
+    summary,
+    notes,
+    warnings,
+  );
 }

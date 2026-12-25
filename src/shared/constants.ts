@@ -60,17 +60,17 @@ export const HEATMAP_HEX = ["F9C9B9", "FCE4D8", "EDF2F6", "D0EEE6", "99DACA"] as
 
 export const DEFAULT_SEARCH_BUDGETS = {
   plan: 2,
-  business: 3,
-  industry: 3,
-  quality: 4,
-  review: 3,
+  business: 4,
+  industry: 4,
+  quality: 5,
+  review: 4,
 } as const;
 
 export type SearchStepKey = keyof typeof DEFAULT_SEARCH_BUDGETS;
 
-export const MAX_SEARCHES = 6;
+export const MAX_SEARCHES = 8;
 export const MAX_DEPTH = 2;
-export const MAX_REQUESTS = 12;
+export const MAX_REQUESTS = 16;
 
 export const BOUNDS = {
   growth: [-0.3, 0.5] as const,
@@ -107,6 +107,9 @@ export const KNOWN_NAMES: Readonly<Record<string, string>> = {
   AMD: "超威半导体 AMD",
   INTC: "英特尔 Intel",
   AVGO: "博通 Broadcom",
+  MRVL: "迈威尔科技 Marvell",
+  ARM: "Arm Holdings",
+  QCOM: "高通 Qualcomm",
   TSLA: "特斯拉 Tesla",
   AMZN: "亚马逊 Amazon",
   META: "脸书 Meta",
@@ -122,12 +125,14 @@ export const STORAGE_SYMBOLS = ["MU", "WDC", "STX", "SNDK"] as const;
 export const MEMORY_SYMBOLS = ["MU", "000660.KS", "005930.KS"] as const;
 
 export const DEFAULT_PEERS: Readonly<Record<string, readonly string[]>> = {
-  NVDA: ["AMD", "AVGO"],
-  AMD: ["NVDA", "INTC", "AVGO"],
-  INTC: ["AMD", "TXN", "TSM", "QCOM"],
-  AVGO: ["NVDA", "AMD", "QCOM"],
+  NVDA: ["AMD", "AVGO", "MRVL", "ARM", "QCOM"],
+  AMD: ["NVDA", "AVGO", "MRVL", "INTC", "ARM", "QCOM"],
+  INTC: ["AMD", "NVDA", "TXN", "TSM", "QCOM"],
+  AVGO: ["NVDA", "AMD", "MRVL", "QCOM", "TXN"],
+  MRVL: ["AVGO", "NVDA", "AMD", "QCOM"],
+  ARM: ["NVDA", "AMD", "AVGO", "QCOM"],
   TSM: ["INTC", "UMC", "GFS"],
-  QCOM: ["AVGO", "AMD", "TXN"],
+  QCOM: ["AVGO", "AMD", "MRVL", "TXN"],
   MSFT: ["GOOGL", "AMZN", "ORCL"],
   AAPL: ["MSFT", "GOOGL", "DELL"],
   AMZN: ["MSFT", "GOOGL", "WMT"],
@@ -240,6 +245,8 @@ export const TABLE_SLOTS = [
   "relative_valuation",
   "forward_valuation",
   "forward_scenarios",
+  "forward_sensitivity",
+  "forward_crosscheck",
   "cycle_forecast",
   "cycle_paths",
   "cycle_drivers",

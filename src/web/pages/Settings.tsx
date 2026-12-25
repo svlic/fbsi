@@ -258,7 +258,7 @@ export function SettingsPage({ cfg, onUpdated, onNotice }: SettingsPageProps) {
                 name={`budget_${stepKey}`}
                 type="number"
                 min={1}
-                max={6}
+                max={8}
                 required
                 value={budgets[stepKey]}
                 onInput={(e) => {

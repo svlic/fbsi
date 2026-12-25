@@ -115,7 +115,8 @@ describe("symbols & decimal rounding", () => {
   it("resolves default peers for memory, storage, curated, and unknown tickers", () => {
     expect(defaultPeers("MU")).toEqual(["000660.KS", "005930.KS", "SNDK"]);
     expect(defaultPeers("WDC")).toEqual(["MU", "STX", "SNDK"]);
-    expect(defaultPeers("NVDA")).toEqual(["AMD", "AVGO"]);
+    expect(defaultPeers("NVDA")).toEqual(["AMD", "AVGO", "MRVL", "ARM", "QCOM"]);
+    expect(defaultPeers("AMD")).toEqual(["NVDA", "AVGO", "MRVL", "INTC", "ARM", "QCOM"]);
     expect(defaultPeers("0700.HK")).toEqual(["9988.HK", "3690.HK"]);
     expect(defaultPeers("UNKNOWN")).toEqual([]);
   });
@@ -222,7 +223,7 @@ describe("MarketDataAdapter — 21 edge-case scenarios", () => {
       secUserAgent: null,
     });
 
-    const peers = await adapter.fetchPeers("NVDA");
+    const peers = await adapter.fetchPeers("NVDA", ["AMD", "AVGO"]);
     expect(PeersSnapshotSchema.safeParse(peers).success).toBe(true);
     expect(new Set(Object.keys(peers))).toEqual(
       new Set(["source", "date", "multiples", "AMD", "AVGO"]),
@@ -246,7 +247,7 @@ describe("MarketDataAdapter — 21 edge-case scenarios", () => {
   });
 
   it("4b. prefers Cash & Short Term Investments, extracts Minority Interest & Operating Income, and covers INTC peers", async () => {
-    expect(defaultPeers("INTC")).toEqual(["AMD", "TXN", "TSM", "QCOM"]);
+    expect(defaultPeers("INTC")).toEqual(["AMD", "NVDA", "TXN", "TSM", "QCOM"]);
     const adapter = createMarketDataAdapter({
       yahoo: createFakeYahoo({
         quoteInfo: async (symbol) => ({
@@ -1121,5 +1122,98 @@ describe("MarketDataAdapter — 21 edge-case scenarios", () => {
     clock.advanceMonotonic(1_000);
     await adapter.fetchFinancials("MU");
     expect(incomeCalls).toBe(3);
+  });
+
+  it("22. flags US holiday early-close sessions (Dec 24 half-day) so volume is not misread as weak", async () => {
+    const clock = createFakeClock({ now: new Date("2026-12-25T08:00:00Z") });
+    const days = calendarRangeIso("2026-12-24", 21); // ends on 2026-12-24 (US Christmas Eve)
+    const bars: RawPriceBar[] = days.map((d, i) => ({
+      date: d,
+      Open: 470 + i,
+      High: 480 + i,
+      Low: 465 + i,
+      Close: 475 + i,
+      Volume: i === days.length - 1 ? 9_152_000 : 24_591_350,
+    }));
+
+    const adapter = createMarketDataAdapter({
+      yahoo: createFakeYahoo({
+        priceHistory: async () => ({
+          timezone: "America/New_York",
+          metadata: { currency: "USD", exchangeTimezoneName: "America/New_York" },
+          bars,
+        }),
+      }),
+      clock,
+      secUserAgent: null,
+    });
+
+    const prices = await adapter.fetchPrices("AMD");
+    expect(prices.early_close_note).toContain("平安夜");
+    expect(prices.early_close_note).toContain("13:00");
+    const volRow = prices.technicals!.find((r) => r[0].includes("成交量"));
+    expect(volRow?.[0]).toContain("提前收盘半日市");
+    expect(volRow?.[2]).toContain("0.37 倍");
+    expect(volRow?.[2]).toContain("不可直接判定缩量");
+  });
+
+  it("23. extracts peer growth/margin/ROE fundamentals and consensus analyst counts & ranges", async () => {
+    const adapter = createMarketDataAdapter({
+      yahoo: createFakeYahoo({
+        quoteInfo: async (symbol) => ({
+          symbol,
+          quoteType: "EQUITY",
+          currency: "USD",
+          financialCurrency: "USD",
+          regularMarketTime: 1704067200,
+          regularMarketPrice: 120,
+          trailingPE: 25,
+          forwardPE: 18,
+          revenueGrowth: 0.45,
+          grossMargins: 0.72,
+          operatingMargins: 0.55,
+          returnOnEquity: 0.85,
+          targetMeanPrice: 150,
+          numberOfAnalystOpinions: 40,
+          epsCurrentYear: 5.0,
+          forwardEps: 7.0,
+        }),
+        earningsTrend: async () => ({
+          defaultMethodology: "nonGAAP",
+          trend: [
+            {
+              period: "+1y",
+              endDate: "2027-12-31",
+              earningsEstimate: {
+                avg: 17.65,
+                low: 14.5,
+                high: 21.0,
+                numberOfAnalysts: 42,
+                earningsCurrency: "USD",
+              },
+              revenueEstimate: {
+                avg: 96_000e6,
+                low: 85_000e6,
+                high: 105_000e6,
+                revenueCurrency: "USD",
+              },
+            },
+          ],
+        }),
+      }),
+      secUserAgent: null,
+    });
+
+    const peers = await adapter.fetchPeers("AMD", ["NVDA"]);
+    expect(peers.multiples.NVDA?.gross_margin).toBeCloseTo(0.72, 4);
+    expect(peers.multiples.NVDA?.revenue_growth).toBeCloseTo(0.45, 4);
+    expect(peers.multiples.NVDA?.roe).toBeCloseTo(0.85, 4);
+    expect(String(peers.NVDA)).toContain("毛利率 72.0%");
+
+    const consensus = await adapter.fetchConsensus("AMD");
+    expect(consensus.estimates?.[0]?.analysts).toBe(42);
+    expect(consensus.estimates?.[0]?.eps_low).toBe(14.5);
+    expect(consensus.estimates?.[0]?.eps_high).toBe(21.0);
+    expect(consensus.estimates?.[0]?.basis).toContain("42位分析师");
   });
 });

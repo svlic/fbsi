@@ -7,22 +7,22 @@ import { z } from "zod";
 import type { PlanTopic } from "./plan.js";
 import type { FieldSpec, StepSlice } from "./registry.js";
 
-export const STRATEGY_MAX_CELL_CHARS = 60;
+export const STRATEGY_MAX_CELL_CHARS = 100;
 
 export const REVIEW_FIELDS: Readonly<Record<string, FieldSpec>> = {
   risk: {
     kind: "prose",
     name: "risk",
     description:
-      "直接分条列出【下行风险（利空证据与证伪阈值）】与【上行催化（利多证据与超预期阈值）】，说明各自的可观察触发条件及估值/仓位调整动作，避免使用“看多的反证/看空的反证”等双重否定表述",
-    maxChars: 450,
+      "直接分条列出【外部宏观与地缘压力测试】（覆盖利率/美债收益率、出口限制、地缘风险、产业政策、关税汇率与能源约束）、【核心下行风险与反方论证】（检验需求/商业回报不足、资本开支见顶、客户自研替代、低价竞争与整机稀释毛利等情景，列正反证据、阈值及估值损失）与【上行催化与超预期阈值】，说明各自触发条件与估值/仓位调整动作，避免双重否定表述",
+    maxChars: 900,
   },
   gap: {
     kind: "prose",
     name: "gap",
     description:
-      "将公开券商的估值方法、核心假设与本报告所选估值方法对齐比较，拆解目标价、共识、现价隐含预期与自主估值的分歧来源（增速、利润率、资本开支、折现率或倍数口径）。没有逐家可核实的研报时说明缺口",
-    maxChars: 450,
+      "先核对一致预期各年度EPS/收入的财年、样本与调整项差异，再将一致目标价与自主基准估值的差额按【盈利分歧】、【倍数分歧】与【目标期限/方法分歧】逐项量化拆解（若自主EPS与共识偏差在±5%以内，严禁断言“市场高估盈利/费用摊薄”），并与公开券商估值方法及假设对齐比较；缺原始研报时注明媒体转述及缺口",
+    maxChars: 900,
   },
   brokers: {
     kind: "table",
@@ -41,21 +41,22 @@ export const REVIEW_FIELDS: Readonly<Record<string, FieldSpec>> = {
     kind: "prose",
     name: "technicals",
     description:
-      "结合 prices 的已收盘量价与事件，区分短期反弹和中期趋势；标明关键价位的日期依据、确认和失效条件，量能不足时不推断放量",
-    maxChars: 450,
+      "结合 prices 的已收盘量价与事件，区分短期反弹和中期趋势；若 prices 提示节前/提前收盘半日市且缺分时累计量基准，严禁仅凭全天量比判定缩量或弱势，须明确待完整交易日复核；标明关键价位的日期依据、确认和失效条件",
+    maxChars: 900,
   },
   pricing: {
     kind: "prose",
     name: "pricing",
     description:
-      "把估值情景与本公司经营条件对应起来：现价要求哪些指标兑现，哪项假设最脆弱，什么变化会令模型失效。若模型不适用，解释替代方法和缺失输入",
-    maxChars: 450,
+      "严格分列【实际披露值】、【基准预测假设（注明收入/费用预算/税率/股本前提）】与【现价反推隐含值（明确非公司指引）】；结合 [valuation] 中的二维敏感性矩阵与多维度交叉验证（EV/EBITDA、FCF收益率、PEG、反向DCF），量化倍数压缩下的下行损失与不同买价的风险回报及要求回报买入门槛，说明最脆弱假设与模型失效条件",
+    maxChars: 900,
   },
   judgement: {
     kind: "prose",
     name: "judgement",
-    description: "逐项回答研究问题，说明置信度与下一次财报怎样改变判断",
-    maxChars: 450,
+    description:
+      "逐项回答研究问题，区分披露、指引、共识、媒体转述与自主估算，注明缺失数据与高/中/低置信度，并明确下一次财报及信号冲突（如收入达标但现金流恶化）如何改变判断",
+    maxChars: 900,
   },
   checkpoints: {
     kind: "table",
@@ -69,8 +70,8 @@ export const REVIEW_FIELDS: Readonly<Record<string, FieldSpec>> = {
     kind: "prose",
     name: "abstract",
     description:
-      "首句用结论式短标题（≤34字）同时概括基本面核心矛盾与技术面量价状态及当前行动。再写市场可能错在哪、什么条件才买入和下一验证窗口。限150字，程序另列估值与下行空间",
-    maxChars: 150,
+      "首句用结论式短标题（≤34字）概括核心投资判断与当前动作（若为节前提前收盘半日市，严禁在标题写“缩量”）。随后紧凑列示：核心预期差（分清盈利分歧与倍数分歧）、目标期限、悲观/基准/乐观上下行空间、当前动作及证伪条件。限240字",
+    maxChars: 240,
   },
   strategy: {
     kind: "table",
@@ -93,7 +94,7 @@ export const REVIEW_FIELDS: Readonly<Record<string, FieldSpec>> = {
 export const reviewStep: StepSlice = {
   key: "review",
   focus: [
-    "核查最可能推翻增长假设的反证",
+    "核查最可能推翻基准判断的宏观地缘压力测试、行业反方论证与历史估值分位",
     "查找最新财报后4至6家不同署名券商的评级、日期、目标价、估值方法与核心假设",
   ],
   fields: REVIEW_FIELDS,
@@ -110,18 +111,21 @@ export const reviewStep: StepSlice = {
 
   formatInstructions(fields, _method, prompts) {
     let out =
-      "同财年同币种才比较市场与自主预测，说明盈利口径差异、分歧驱动和验证时间，不能用跨周期EPS比较单年共识。摘要直接写本公司的关键分歧、判断和行动条件。信号冲突时说明哪个具体指标会改变动作。" +
-      "只用 [valuation] 中所选方法的程序结果作估值，未算出时不补价。pricing 说明选法与机构或同业实践的关键差异、现价隐含预期及失效条件，不另列其他方法的估值；若 [valuation] 基准值与现价或一致目标价偏离超过40%，须在 pricing 与 gap 中明确拆解偏离来源（方法论与预测年份差异、资产负债/短期投资/少数股东权益口径差异，或真实定价分歧），并在 strategy 中审慎设定可执行的分批建仓与风控条件，避免把单一敏感假设下的极端折价机械照搬为唯一长期买点。勿把敏感性当预测。币种或日期不可比时不算折价。brokers 须尽量列出 3 至 6 家不同署名券商或独立机构（每家须有逐家网页出处，不将平均目标价拆成个例），第3列写其明确估值方法与核心假设（未披露方法则注明未披露），第4列直接与本报告所选估值方法及关键假设（如增速、利润率、资本开支、折现率或倍数期间）逐项对齐对比；并在 gap 中综合拆解方法与假设差异如何导致目标价分歧。";
+      "同财年同币种才比较市场与自主预测，核对共识摘要与年度明细差异，将目标价分歧量化拆解为盈利分歧与倍数/期限分歧（自主EPS与共识偏差≤5%时不得归因于市场高估盈利或费用摊薄）。" +
+      "若 prices 含提前收盘/半日市提示，严禁在标题、technicals 或 strategy 中仅凭全天量比下“缩量/弱势”结论，须改为待完整交易日复核量价。" +
+      "只用 [valuation] 中所选方法的程序结果作主估值，未算出时不补价；同时充分利用 [valuation] 中的敏感性矩阵、要求回报买价上限与多维度交叉验证（EV/EBITDA、FCF收益率、PEG、反向DCF）量化下行风险与买入门槛，避免把现价反推值当作公司指引。" +
+      "若 [valuation] 基准值与现价或一致目标价偏离超过40%，须在 pricing 与 gap 中拆解偏离来源。勿把敏感性当预测；币种或日期不可比时不算折价。" +
+      "brokers 须尽量列出 3 至 6 家不同署名券商或独立机构（标明原始研报或媒体转述，不将平均目标价拆成个例），第3列写其估值方法与核心假设，第4列按盈利、倍数与期限与自主估值逐项对比；复核全稿数字、口径、币种、财季日期在首页、正文、模型与交易规则间完全一致。";
     if ("calendar" in fields) {
       out +=
-        "calendar 恰好四行，首列依次为 Q+1、Q+2、Q+3、Q+4。其余列写未来四个季度各自的验证窗口（注明对应公历时间），区分公告日期和推测，不确定时用相对季度。";
+        "calendar 恰好四行，首列依次为 Q+1、Q+2、Q+3、Q+4。逐季写明时间、事件、核查数据源、量化验证阈值、对应的收入/利润率/倍数/仓位变化，以及信号冲突（如收入达标但现金流恶化）的处理规则，区分短线止损、暂停加仓与长期逻辑失效。";
     }
     if ("strategy" in fields) {
       out += prompts["step.review.strategy"] ?? "";
     }
     if ("checkpoints" in fields) {
       out +=
-        "checkpoints 至少列两项不同的复核指标。第一列须逐行原样覆盖 materials.plan.topics 中所有 metric，引用放在其他列。把各专题的反证或缺口落实为具体复核条件，缺少可比数时写明要补查的披露和判断方向。";
+        "checkpoints 至少列两项不同的复核指标。第一列须逐行原样覆盖 materials.plan.topics 中所有 metric，引用放在其他列。并列单季与累计基数，注明门槛依据与信号冲突处理规则。";
     }
     return out;
   },

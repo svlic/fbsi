@@ -37,8 +37,20 @@ export const QUALITY_FIELDS: Readonly<Record<string, FieldSpec>> = {
     kind: "prose",
     name: "quality",
     description:
-      "从最新季报或中报量化利润到现金的差额，区分一次性、营运资本与持续投入，评估融资、摊薄和表外风险（核实短期投资与少数股东权益）",
-    maxChars: 450,
+      "逐项核对最新10-Q/10-K的GAAP与非GAAP调节项（股权激励、并购摊销、客户权证冲减及潜在摊薄、分部与集团未分摊费用）及数据商EBIT与GAAP营业利润差异；并列单季与年初至今/滚动四季持续经营口径的自由现金流/净利润，分解备货、应收（账龄/周转天数/期后回款）、应付、资本开支与资金承诺压力测试；检验ROIC与资本成本、增量ROIC、ROE杜邦分解、净回购与每股自由现金流，并说明市值股数、当季加权股数与预测稀释股本的差异",
+    maxChars: 900,
+  },
+  reconciliation: {
+    kind: "table",
+    name: "reconciliation",
+    columns: [
+      "口径/桥接项目",
+      "GAAP或基期基准",
+      "逐项调整或增量拆解（含公式/假设）",
+      "非GAAP或目标期口径及影响",
+    ],
+    minRows: 0,
+    maxRows: 8,
   },
   drivers: {
     kind: "table",
@@ -65,8 +77,8 @@ export const QUALITY_FIELDS: Readonly<Record<string, FieldSpec>> = {
     kind: "prose",
     name: "forecast",
     description:
-      "结合选定方法，用指引、同业倍数与券商基准解释核心参数与情景条件，校验推算估值与现价及共识的合理性，给出失效依据",
-    maxChars: 450,
+      "先构建分业务收入桥（由基年推至目标年，列示核心产品线的量价/收入/利润贡献，受订单与有效供给双重约束，未披露项给区间）与3—5年三表联动预测逻辑（分部毛利扣集团费用至税后净利与稀释EPS、营运资本、资本开支、融资与每股FCF、三情景股本）；严格分列实际费用率、基准预测费用率（须用研发/销售管理绝对费用预算检验降幅合理性）与现价反推值（明确非公司指引）；结合选定方法、历史分位与交叉指标校验估值并给出失效依据",
+    maxChars: 900,
   },
 };
 
@@ -127,7 +139,10 @@ function validateFilings(
 
 export const qualityStep: StepSlice = {
   key: "quality",
-  focus: ["查最新季报或中报及可比期，拆解盈利与现金流差异", "核查资本结构、指引与预测假设"],
+  focus: [
+    "核对GAAP与非GAAP调节、EBIT与GAAP营业利润差额、单季与累计现金流/账龄、ROIC/资本配置与股本桥",
+    "构建分业务新增收入桥与3—5年三表联动预测，用费用绝对预算检验利润率假设并校准估值参数",
+  ],
   fields: QUALITY_FIELDS,
 
   buildSchema(fieldKeys, options) {
@@ -157,6 +172,10 @@ export const qualityStep: StepSlice = {
 
   formatInstructions(fields, method) {
     let out = "";
+    if ("reconciliation" in fields) {
+      out +=
+        "reconciliation 须逐项列出可核实的调节与桥接行（最多8行）：(1) 数据商EBIT与GAAP营业利润差异（如有）；(2) GAAP到非GAAP毛利、营业费用、净利润与EPS调节（拆出SBC、收购摊销、客户权证冲减、分部与集团未分摊费用）；(3) 股本桥（市值股数 vs 当季稀释股数 vs 预测三情景股数）；(4) 基年到目标年分业务收入桥与3—5年利润/现金流联动要点。每行注明口径与引用；无差异项可省略。";
+    }
     if ("findings" in fields) {
       out +=
         "findings 对 topic_sources 的每个标题原样填一行，没有分配则返回 []。证据列必须引用该标题对应的网页编号。用同口径数据检验问题，解释影响的方向与机制。证据不足时写明已查到什么、还缺什么、暂不能得出的结论。其余正文不重复专题。";
@@ -177,13 +196,13 @@ export const qualityStep: StepSlice = {
         out +=
           `仅当 method 为 ${method} 时另给 assumptions 对象：` +
           `metric_year(目标前瞻财年整数，如 2027，优先对齐 consensus.estimates 与券商主流预测年份)、` +
-          `forward_metric(基准${isPe ? "远期每股盈利 EPS（财报币种/股）" : "远期收入（百万财报币种）"}，参考 consensus 与最新指引独立校验)、` +
-          `multiple(基准目标${isPe ? "远期市盈率" : "远期 EV/销售额"}倍数，须参考同业 peers 远期倍数及 industry.method_benchmark 中的合理券商倍数，结合盈利增速/利润率/资本强度给出合理溢折价)、` +
+          `forward_metric(基准${isPe ? "远期每股盈利 EPS（财报币种/股）" : "远期收入（百万财报币种）"}，须由分业务收入桥、费用预算、税率与稀释股本逐项推导并与 consensus 独立核对)、` +
+          `multiple(基准目标${isPe ? "远期市盈率" : "远期 EV/销售额"}倍数，须参考分组同业 peers 远期倍数、历史估值分位及 industry.method_benchmark 中的合理券商倍数，结合盈利增速/利润率/ROIC/现金流率给出合理溢折价，不可仅凭2家同业中位数定价)、` +
           `bear_multiple 与 bull_multiple(悲观/乐观目标倍数，严格满足 bear_multiple < multiple < bull_multiple)、` +
           `可选 bear_metric 与 bull_metric(悲观/乐观${isPe ? "EPS" : "收入"}，满足 bear_metric <= forward_metric <= bull_metric)、` +
           `可选 discount_years(若锚定 2 年及以上远期如 2028/2030，填需折回现值的年数 0~5，否则 0 或 null)、` +
           `可选 discount_rate(折现率 0.05~0.25，默认 0.10)、` +
-          `basis(≤600字，引用 [quality:n]/[industry:n]/[peers]/[consensus]，清晰说明前瞻指标与目标倍数如何参照券商方法与同业倍数确定，以及为何该估值与现价一致或存在分歧)。`;
+          `basis(≤600字，引用 [quality:n]/[industry:n]/[peers]/[consensus]，清晰列示收入/毛利率/费用率(含研发与SG&A预算检验)/税率/三情景股本前提，以及目标倍数与历史分位/同业/交叉指标的校准依据)。`;
       } else if (method === "dcf") {
         out +=
           "仅当 method 为 dcf 时另给 assumptions 对象，必填小数比例 growth(年收入增速 -0.3~0.5), wacc(0.07~0.25), terminal_growth(0~0.04), tax_rate(0~0.5)。" +

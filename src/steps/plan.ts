@@ -21,14 +21,14 @@ export const PLAN_FIELDS: Readonly<Record<string, FieldSpec>> = {
     name: "plan",
     description:
       "核实公司收入模式、发展阶段和最新披露期，指出经营数据与市场定价之间最值得解释的矛盾",
-    maxChars: 450,
+    maxChars: 900,
   },
   topics: {
     kind: "table",
     name: "topics",
     columns: ["专题标题", "负责分支", "可证伪的核查问题", "复核指标", "选题依据及引用"],
     minRows: 1,
-    maxRows: 3,
+    maxRows: 4,
     requiredForCitation: true,
     objectRowKeys: ["title", "owner", "question", "metric", "basis"],
   },
@@ -80,7 +80,7 @@ const COMPARABLES_SPEC: FieldSpec = {
   name: "comparables",
   columns: ["代码", "依据"],
   minRows: 0,
-  maxRows: 5,
+  maxRows: 8,
 };
 
 export const planStep: StepSlice = {
@@ -106,9 +106,9 @@ export const planStep: StepSlice = {
     if ("topics" in fields) {
       out += "若产品量价和产能周期主导盈利（如存储制造商），另给顶层 cyclical:true。";
       out +=
-        "另给顶层 comparables，尽量选 2 至 5 家上市同业（最多 5 行），每行是 [Yahoo 股票代码, 核心业务重合点、行业可比属性与边界（含 [plan:编号]）]。profile.peers 非空时优先从中筛选，不足时可结合网页证据补充同类型上市公司（兼顾直接产品竞争对手与同商业模式/同行业估值参照，并在依据中注明差异边界，避免仅选1家导致无法做同业倍数对照）。完全无上市可比样本才返回 []。";
+        "另给顶层 comparables，须按业务分组（如平台/定制芯片/CPU架构/综合设计等）选 4 至 6 家（最多 8 行）有代表性的上市同业，每行是 [Yahoo 股票代码, 分组定位、核心业务重合点与可比边界（含 [plan:编号]）]。profile.peers 非空时优先参考并可主动结合网页证据补充同类型上市公司，避免仅选 1—2 家（如仅保留两家结构差异巨大的公司）导致同业中位数失真。完全无上市可比样本才返回 []。";
       out +=
-        "topics 按重要性列1至3个能改变判断的专题。用户明确问的优先，否则按公司发展阶段与经营矛盾选题。每行依次为公司专题标题（≤40字）、负责分支（业务产品用 business，供需竞争用 industry，财务资本用 quality）、具体可查的问题（≤300字）、下期可核对的指标名（≤60字）、含 [plan:编号] 的事实依据。仅最后一列放引用。各行标题、问题和指标分别唯一，不按分支凑数。";
+        "topics 按重要性列1至4个能改变判断的专题（优先覆盖：需求/订单兑现、供给/竞争护城河、利润率/现金流与资本回报）。用户明确问的优先，否则按公司发展阶段与经营矛盾选题。每行依次为公司专题标题（≤40字）、负责分支（业务产品用 business，供需竞争用 industry，财务资本用 quality）、具体可查的问题（≤300字）、下期可核对的指标名（≤60字）、含 [plan:编号] 的事实依据。仅最后一列放引用。各行标题、问题和指标分别唯一，不按分支凑数。";
     }
     return out;
   },
@@ -119,9 +119,6 @@ export const planStep: StepSlice = {
 
     if ("comparables" in rawValues && rawValues.comparables !== null) {
       const peers: Record<string, string> = {};
-      const profile = ctx.data.profile as { peers?: string[] } | undefined;
-      const candidates =
-        Array.isArray(profile?.peers) && profile.peers.length > 0 ? profile.peers : null;
       const compRows = helpers.validateTable(
         "comparables",
         COMPARABLES_SPEC,
@@ -138,16 +135,6 @@ export const planStep: StepSlice = {
         }
         if (code in peers || !/\[plan:\d+\]/.test(basis)) {
           throw helpers.outputError("同业代码须唯一且有 [plan:编号] 依据");
-        }
-        if (
-          candidates !== null &&
-          !candidates.includes(code) &&
-          compRows.length <= candidates.length
-        ) {
-          // Allow supplementing when candidates has fewer than 2 entries or when expanding peer coverage
-          if (candidates.length >= 3) {
-            throw helpers.outputError("同业须优先来自候选清单，代码唯一且有 [plan:编号] 依据");
-          }
         }
         peers[code] = basis;
       }

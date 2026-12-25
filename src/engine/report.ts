@@ -6,10 +6,11 @@
  */
 
 import { type ClockPort, createSystemClock, formatBeijingIso } from "../ports/index.js";
-import { collectReferences } from "../shared/citations.js";
+import { canonicalizeCitationUrl, collectReferences } from "../shared/citations.js";
 import { SOURCES } from "../shared/constants.js";
 import type {
   ChartSpec,
+  ConsensusEstimate,
   ConsensusSnapshot,
   CycleOutput,
   FinancialRow,
@@ -186,10 +187,22 @@ export function quarterlyResults(
     ],
   ];
 
-  const metrics: readonly [keyof FinancialRow, string][] = [
+  const hasOpInc = typeof latest.operating_income === "number";
+  const hasEbit = typeof latest.ebit === "number";
+  const ebitOpGap =
+    hasOpInc && hasEbit ? (latest.operating_income as number) - (latest.ebit as number) : 0;
+  const ebitDiverges =
+    hasOpInc &&
+    hasEbit &&
+    Math.abs(ebitOpGap) >
+      0.02 *
+        Math.max(Math.abs(latest.operating_income as number), Math.abs(latest.ebit as number), 1);
+
+  const metrics: readonly (readonly [keyof FinancialRow, string])[] = [
     ["revenue", "收入"],
     ["gross_profit", "毛利润"],
-    ["ebit", "EBIT"],
+    ...(hasOpInc ? ([["operating_income", "营业利润（GAAP）"]] as const) : []),
+    ["ebit", ebitDiverges ? "EBIT（数据商口径）" : "EBIT"],
     ["net_income", "净利润"],
     ["eps", "摊薄 EPS"],
     ["ocf", "经营现金流"],
@@ -210,20 +223,32 @@ export function quarterlyResults(
     }
     table.push(row);
 
-    if (key === "gross_profit" && (latest.revenue ?? 0) > 0) {
+    if ((key === "gross_profit" || key === "operating_income") && (latest.revenue ?? 0) > 0) {
       const margin = current / latest.revenue!;
-      const mRow = ["毛利率", formatPct1(margin)];
+      const marginLabel = key === "gross_profit" ? "毛利率" : "GAAP 营业利润率";
+      const mRow = [marginLabel, formatPct1(margin)];
       for (const q of [prev, year]) {
-        if (typeof q.gross_profit !== "number" || typeof q.revenue !== "number" || q.revenue <= 0) {
+        const qVal = q[key];
+        if (typeof qVal !== "number" || typeof q.revenue !== "number" || q.revenue <= 0) {
           mRow.push("—", "—");
         } else {
-          const old = q.gross_profit / q.revenue;
+          const old = qVal / q.revenue;
           const diff = (margin - old) * 100;
           mRow.push(formatPct1(old), `${diff >= 0 ? "+" : ""}${diff.toFixed(1)} 个百分点`);
         }
       }
       table.push(mRow);
     }
+  }
+
+  const noteParts = ["缺少可比季度或基数非正时不计算增速。"];
+  if (ebitDiverges) {
+    noteParts.push(
+      `最新单季 GAAP 营业利润（${formatComma2(latest.operating_income as number)}）与数据商 EBIT（${formatComma2(latest.ebit as number)}）相差 ${formatComma2(ebitOpGap)} 百万（数据商 EBIT 含非经营损益/公允价值变动等，经营趋势须以 GAAP 营业利润为准）。`,
+    );
+  }
+  if (hasOpInc) {
+    noteParts.push("季度日期为数据商归集标签，52/53 周财制公司的实际财季期末可能相差数日。");
   }
 
   const currency = fin.currency || "币种未知";
@@ -233,7 +258,7 @@ export function quarterlyResults(
         slot: "quarterly_results",
         title: `单季业绩（百万 ${currency}，每股除外）`,
         rows: table,
-        note: "缺少可比季度或基数非正时不计算增速。",
+        note: noteParts.join(""),
       },
     ],
     quarterlyTrend(rows, currency),
@@ -246,11 +271,26 @@ function leadSentence(text: string): string {
   return first.length >= 5 && first.length <= 40 ? first : "";
 }
 
+const LEADING_CITATIONS_RE = /^(?:\s*\[[^\]]+\])+/;
+
 function bodyAfter(title: string, text: string): string {
+  if (!title) return text;
   const prefix = `${title}。`;
   if (!text.startsWith(prefix)) return text;
-  const rest = text.slice(prefix.length).trim();
-  return rest && !rest.startsWith("[") ? rest : text;
+  let rest = text.slice(prefix.length);
+  const citeMatch = LEADING_CITATIONS_RE.exec(rest);
+  const leadCites = citeMatch ? [...citeMatch[0].matchAll(/\[[^\]]+\]/g)].map((m) => m[0]) : [];
+  if (citeMatch) {
+    rest = rest.slice(citeMatch[0].length);
+  }
+  rest = rest.trim();
+  if (!rest) return text;
+  // Only strip a cited lead sentence when every citation on it is already grounded in `rest`
+  // so citations are never orphaned or misattributed to an unrelated paragraph.
+  if (leadCites.some((c) => !rest.includes(c))) {
+    return text;
+  }
+  return rest;
 }
 
 function buildExhibit(
@@ -311,8 +351,46 @@ function buildSnapshot(
         : String(value);
     rows.push([name, formatted]);
   }
+  let note: string | undefined;
+  if (key === "consensus" && Array.isArray(obj.estimates) && obj.estimates.length > 0) {
+    const estimates = obj.estimates as ConsensusEstimate[];
+    const hasSummaryEps = "远期 EPS" in obj || "本财年预期 EPS" in obj;
+    const estSummaries: string[] = [];
+    for (const est of estimates) {
+      if (!est || typeof est !== "object") continue;
+      const parts: string[] = [];
+      if (typeof est.eps === "number") {
+        let epsStr = `EPS ${formatComma2(est.eps)} ${est.currency}`;
+        if (typeof est.eps_low === "number" && typeof est.eps_high === "number") {
+          epsStr += `（区间 ${formatComma2(est.eps_low)}–${formatComma2(est.eps_high)}）`;
+        }
+        parts.push(epsStr);
+      }
+      if (typeof est.revenue === "number") {
+        parts.push(`收入 ${formatComma2(est.revenue)} 百万 ${est.currency}`);
+      }
+      if (parts.length > 0) {
+        const line = `${parts.join("；")} · ${est.basis}`;
+        estSummaries.push(`FY${est.year}：${line}`);
+        if (hasSummaryEps) {
+          rows.push([`FY${est.year} 年度一致预期`, line]);
+        }
+      }
+    }
+    note = hasSummaryEps
+      ? "摘要行「远期 EPS」取自 Yahoo 报价摘要，年度行取自 earningsTrend 分析师预测明细，两者在更新时点或样本口径上可能存在微小差异；比较自主预测须以明确标注财年与口径的年度行为准。"
+      : `年度一致预期明细：${estSummaries.join("；")}。`;
+  }
   return rows.length > 0
-    ? [{ slot: "snapshot", title, rows: [[...headers], ...rows], narrative: true }]
+    ? [
+        {
+          slot: "snapshot",
+          title,
+          rows: [[...headers], ...rows],
+          narrative: true,
+          ...(note ? { note } : {}),
+        },
+      ]
     : [];
 }
 
@@ -390,9 +468,10 @@ function attachHistoricalCharts(
 
       const marginRows = series.filter((x) => (x.revenue ?? 0) > 0);
       if (marginRows.length > 0) {
+        const useOpInc = marginRows.every((x) => typeof x.operating_income === "number");
         const marginSpecs: readonly [string, keyof FinancialRow][] = [
           ["毛利率", "gross_profit"],
-          ["营业利润率", "ebit"],
+          [useOpInc ? "GAAP 营业利润率" : "营业利润率", useOpInc ? "operating_income" : "ebit"],
           ["净利率", "net_income"],
         ];
         const available: Array<[string, number[]]> = [];
@@ -607,10 +686,11 @@ function renumberCitations(
 
   for (const [key, link] of Object.entries(refs)) {
     if (body.includes(`[${key}]`)) {
-      let target = canonical.get(link.url);
+      const canonicalUrl = canonicalizeCitationUrl(link.url);
+      let target = canonical.get(canonicalUrl);
       if (!target) {
         target = key;
-        canonical.set(link.url, target);
+        canonical.set(canonicalUrl, target);
       }
       aliases.set(key, target);
     }
@@ -705,6 +785,8 @@ function classifyValuationTable(
     if (
       table.slot === "dcf_scenarios" ||
       table.slot === "forward_scenarios" ||
+      table.slot === "forward_sensitivity" ||
+      table.slot === "forward_crosscheck" ||
       table.slot === "current_multiples" ||
       table.slot === "dcf_sensitivity"
     ) {
@@ -843,6 +925,7 @@ export function composeReport(
   const latestQSupp = v.latest_quarter ?? cycle?.latest_quarter ?? null;
   const [quarterly, trend] = quarterlyResults(fin, market.date, latestQSupp);
   const segments = buildExhibit(d, "business", "segments", "业务拆解与跟踪指标");
+  const customers = buildExhibit(d, "business", "customers", "核心客户订单与回款跟踪");
   const updates = [b.growth, b.events].filter(Boolean).join("\n");
 
   if (trend) {
@@ -853,7 +936,7 @@ export function composeReport(
       "业务模式与盈利结构",
       b.company,
     );
-    add(bizTitle, bizText, segments, "业务模式", bizSubs);
+    add(bizTitle, bizText, [...segments, ...customers], "业务模式", bizSubs);
     add("单季业绩与中长期展望", updates, quarterly, "业绩展望");
     sections[sections.length - 1]!.chart = trend;
   } else {
@@ -865,7 +948,7 @@ export function composeReport(
       b.company,
       updates,
     );
-    add(bizTitle, bizText, [...segments, ...quarterly], "业务与业绩", bizSubs);
+    add(bizTitle, bizText, [...segments, ...customers, ...quarterly], "业务与业绩", bizSubs);
   }
 
   // --- Industry supply/demand & competition ---
@@ -939,6 +1022,7 @@ export function composeReport(
     qualTitle,
     qualText,
     [
+      ...buildExhibit(d, "quality", "reconciliation", "会计口径、股本与收入桥调节表"),
       ...buildExhibit(d, "quality", "cycles", "历史周期与本轮对照"),
       ...buildExhibit(d, "quality", "drivers", "利润与现金流的关键变化"),
       ...historicalTables,
@@ -1060,14 +1144,15 @@ export function composeReport(
   add(
     leadSentence(r.technicals ?? "") || "技术面与量价验证",
     `${market.date} 收盘 ${formatComma2(market.price)} ${currency}。[prices]${
-      r.technicals ? `\n${r.technicals}` : ""
-    }`,
+      market.early_close_note ? `\n交易时段提示：${market.early_close_note}[prices]` : ""
+    }${r.technicals ? `\n${r.technicals}` : ""}`,
     technicals && technicals.length > 0
       ? [
           {
             slot: "technicals",
             title: `已收盘日线（${currency}）`,
             rows: technicals.map((row) => [...row]),
+            ...(market.early_close_note ? { note: market.early_close_note } : {}),
           },
         ]
       : [],
