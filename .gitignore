@@ -1,0 +1,26 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+coverage/
+.vitest/
+*.tsbuildinfo
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Databases (keep test golden fixture)
+*.db
+*.sqlite
+*.sqlite3
+!fixtures/golden/legacy_research.db
+
+# Logs & caches
+*.log
+.cache/
+tmp/
+
+# OS & editor files
+.DS_Store
+.vscode/

@@ -1,0 +1,41 @@
+{
+  "name": "fbsi",
+  "version": "1.0.0",
+  "description": "FBSI (FBSuperintelligence) — Multi-Agent Equity Research & Valuation Workbench",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "tsx watch src/server/main.ts",
+    "build:web": "esbuild src/web/main.tsx --bundle --format=esm --jsx=automatic --jsx-import-source=preact --minify --outfile=dist/web/app.js && node -e \"import('node:fs').then(fs=>{fs.mkdirSync('dist/web/assets',{recursive:true});fs.cpSync('src/web/assets','dist/web/assets',{recursive:true});})\"",
+    "build:server": "esbuild src/server/main.ts --bundle --platform=node --target=node22 --format=esm --packages=external --outfile=dist/server/main.js",
+    "build": "pnpm run build:web && pnpm run build:server && pnpm run typecheck",
+    "start": "node dist/server/main.js",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check",
+    "test": "vitest run",
+    "check": "pnpm run lint && pnpm run typecheck && pnpm run test",
+    "replay": "tsx src/cli/replay.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.13",
+    "@resvg/resvg-wasm": "^2.6.2",
+    "docx": "^9.19.0",
+    "hono": "^5.0.5",
+    "preact": "^11.3.0",
+    "yahoo-finance2": "^4.1.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
+    "@types/node": "^22.20.8",
+    "esbuild": "^0.28.2",
+    "fast-check": "^5.0.1",
+    "jszip": "^3.10.2",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

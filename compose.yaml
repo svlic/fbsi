@@ -1,0 +1,21 @@
+services:
+  fbsi:
+    image: ${FBSI_IMAGE:-${RESEARCH_IMAGE:-ghcr.io/svlic/fbsi:latest}}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${FBSI_PORT:-${RESEARCH_PORT:-8787}}:8787"
+    environment:
+      PORT: "8787"
+      FBSI_HOME: /data
+      LLM_BASE: ${LLM_BASE:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_KEY: ${LLM_KEY:-}
+      SEC_USER_AGENT: ${SEC_USER_AGENT:-}
+    volumes:
+      - reports:/data
+    restart: unless-stopped
+
+volumes:
+  reports:

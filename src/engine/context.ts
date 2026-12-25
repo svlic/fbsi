@@ -1,0 +1,281 @@
+/**
+ * Token-efficient LLM context assembly, material pruning, slot-based valuation
+ * table extraction, fiscal-calendar hints, and consistent 600-char note truncation.
+ */
+
+import { collectReferences } from "../shared/citations.js";
+import type {
+  FinancialSnapshot,
+  JobRecord,
+  ResearchUnit,
+  TableBlock,
+  ValuationOutput,
+} from "../shared/contracts.js";
+import {
+  DEFAULT_VALUATION_HOOKS,
+  dataSources,
+  methodFor,
+  methodOptions,
+  type PlanTopic,
+  type StepKey,
+  type StepValuationHooks,
+} from "../steps/index.js";
+
+/** Single-source note truncation limit (Fixes Drift #3). */
+export const NOTE_TRUNCATE_LIMIT = 600;
+
+const STRIP_MATERIAL_FIELDS = new Set(["history", "tables", "recent", "monthly_volume"]);
+const DEEP_PRUNE_UPSTREAM = ["business", "industry", "quality"] as const;
+const DEEP_PRUNE_TABLES = [
+  "segments",
+  "comparison",
+  "capacity",
+  "balance",
+  "drivers",
+  "cycles",
+] as const;
+
+const CITATION_REF_RE = /\[([a-z]+:\d+)\]/g;
+
+/** Provide an explicit fiscal-to-calendar hint when fiscal year-end is not Dec 31. */
+export function fiscalCalendarHint(data: Record<string, unknown>): string | null {
+  const fin = data.financials as Partial<FinancialSnapshot> | undefined;
+  if (!fin || typeof fin !== "object") return null;
+  const fyEnd = fin.date;
+  if (typeof fyEnd !== "string" || fyEnd.length < 10) return null;
+  const monthStr = fyEnd.slice(5, 7);
+  if (monthStr === "12") return null;
+  const monthNum = Number.parseInt(monthStr, 10);
+  if (!Number.isFinite(monthNum) || monthNum < 1 || monthNum > 12) return null;
+  return (
+    `公司财年末为每年 ${monthNum} 月（最近年报 ${fyEnd}，非自然年），` +
+    "首次提及财年/财季编号（如 FY27Q3）时须括号注明对应公历月份或期末。"
+  );
+}
+
+/** Strip raw URLs from LLM context to save ~25% input tokens without losing citation IDs. */
+export function compactRefs(
+  refs: Readonly<Record<string, { url?: string; title?: string } | string>>,
+  limit = 60,
+): Record<string, string> {
+  const compact: Record<string, string> = {};
+  for (const [ref, link] of Object.entries(refs)) {
+    if (link !== null && typeof link === "object") {
+      const title = (link.title ?? "").trim();
+      compact[ref] = title ? title.slice(0, limit) : ref;
+    } else {
+      compact[ref] = String(link).slice(0, limit);
+    }
+  }
+  return compact;
+}
+
+function isReviewScenarioTable(table: TableBlock): boolean {
+  if (table.slot) return table.slot === "dcf_scenarios";
+  return table.title.startsWith("收入增速情景");
+}
+
+function isReviewCoreValuationTable(table: TableBlock): boolean {
+  if (table.slot) {
+    return (
+      table.slot === "dcf_bridge" ||
+      table.slot === "dcf_sensitivity" ||
+      table.slot === "trailing_pe" ||
+      table.slot === "relative_valuation"
+    );
+  }
+  return (
+    table.title.startsWith("基准估值") ||
+    table.title.startsWith("每股价值敏感性") ||
+    table.title.startsWith("滚动盈利") ||
+    table.title.startsWith("同业")
+  );
+}
+
+function normalizeUnitNotes(notes: ResearchUnit["notes"]): string {
+  if (!notes) return "";
+  return Array.isArray(notes) ? notes.join("\n") : notes;
+}
+
+export function contextFor(
+  step: StepKey,
+  job: Pick<JobRecord, "start" | "symbol" | "name" | "question" | "steps">,
+  data: Record<string, unknown>,
+  current: ResearchUnit,
+  valuationHooks: StepValuationHooks = DEFAULT_VALUATION_HOOKS,
+): Record<string, unknown> {
+  const state = job.steps[step]!;
+  const isSearch = current.kind === "search";
+  const depth = current.depth;
+
+  const materials: Record<string, Record<string, unknown>> = {};
+  for (const [k, item] of Object.entries(data)) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+    const pruned: Record<string, unknown> = {};
+    for (const [field, val] of Object.entries(item as Record<string, unknown>)) {
+      if (!STRIP_MATERIAL_FIELDS.has(field)) {
+        pruned[field] = val;
+      }
+    }
+    materials[k] = pruned;
+  }
+
+  // Prune profile.summary aggressively: only plan depth=0 search needs an 800-char overview.
+  if (materials.profile && typeof materials.profile.summary === "string") {
+    if (step === "plan" && isSearch && depth === 0) {
+      materials.profile.summary = materials.profile.summary.slice(0, 800);
+    } else {
+      delete materials.profile.summary;
+    }
+  }
+
+  // Route valuation tables by explicit `slot` (with title prefix fallback for legacy fixtures).
+  if (step === "review" && data.valuation && materials.valuation) {
+    const val = data.valuation as ValuationOutput;
+    if (val.cycle) {
+      const prunedCycle: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(val.cycle)) {
+        if (k !== "charts" && k !== "bridge_chart" && k !== "inputs") {
+          prunedCycle[k] = v;
+        }
+      }
+      materials.valuation.cycle = prunedCycle;
+    }
+    for (const table of val.tables ?? []) {
+      if (isReviewScenarioTable(table)) {
+        materials.valuation.scenarios = table.rows;
+      } else if (isReviewCoreValuationTable(table)) {
+        materials.valuation[table.title] = table.rows;
+      }
+    }
+  }
+
+  if (isSearch || depth > 0) {
+    if (step === "review") {
+      if (materials.financials && Array.isArray(materials.financials.rows)) {
+        materials.financials.rows = materials.financials.rows.slice(-1);
+      }
+      if (depth > 0) {
+        delete materials.peers;
+      }
+    } else if (isSearch && depth > 0 && materials.financials) {
+      if (Array.isArray(materials.financials.rows)) {
+        materials.financials.rows = materials.financials.rows.slice(-1);
+      }
+      if (Array.isArray(materials.financials.quarters)) {
+        materials.financials.quarters = materials.financials.quarters.slice(-5);
+      }
+      for (const upstream of DEEP_PRUNE_UPSTREAM) {
+        const upObj = materials[upstream];
+        if (!upObj) continue;
+        for (const tblKey of DEEP_PRUNE_TABLES) {
+          delete upObj[tblKey];
+        }
+      }
+    }
+  }
+
+  const shared = collectReferences(job.steps, Object.keys(data));
+  const used = new Set<string>();
+  const serializedMaterials = JSON.stringify(materials);
+  for (const match of serializedMaterials.matchAll(CITATION_REF_RE)) {
+    if (match[1]) used.add(match[1]);
+  }
+  const refs: Record<string, { url: string; title: string }> = {};
+  for (const [ref, link] of Object.entries(shared)) {
+    if (used.has(ref)) {
+      refs[ref] = link;
+    }
+  }
+  Object.assign(refs, collectReferences(job.steps, [step]));
+
+  const context: Record<string, unknown> = {
+    date: job.start.slice(0, 10),
+    symbol: job.symbol,
+    company: job.name,
+    question: job.question,
+    materials,
+    references: compactRefs(refs, isSearch ? 40 : 60),
+  };
+
+  const cal = fiscalCalendarHint(data);
+  if (cal) {
+    context.fiscal_calendar = cal;
+  }
+
+  const plan = data.plan as { topics?: PlanTopic[] } | undefined;
+  const topics = Array.isArray(plan?.topics) ? plan.topics : [];
+
+  if (step === "industry" && "financials" in data) {
+    context.method_options = methodOptions(data, valuationHooks);
+  } else if (step === "quality") {
+    context.valuation_method = methodFor(data, valuationHooks);
+  } else if (step === "review") {
+    const quality = data.quality as { method?: string } | undefined;
+    context.valuation_method = quality?.method || methodFor(data, valuationHooks);
+  }
+
+  if (current.topic) {
+    const matched = topics.find((t) => t.title === current.topic);
+    if (matched) {
+      context.assignment = matched;
+    }
+  }
+
+  if (current.fields && "findings" in current.fields) {
+    const topicSources: Record<string, string[]> = {};
+    for (const t of topics) {
+      if (t.owner !== step) continue;
+      const seen = new Set<string>();
+      for (const round of state.rounds ?? []) {
+        if (round.assignment !== t.title) continue;
+        for (const ref of Object.keys(round.citations)) {
+          seen.add(ref);
+        }
+      }
+      topicSources[t.title] = [...seen];
+    }
+    context.topic_sources = topicSources;
+  }
+
+  if (state.rounds && state.rounds.length > 0) {
+    let notes = (state.units ?? [])
+      .map((u) => normalizeUnitNotes(u.notes))
+      .filter((n) => n.length > 0);
+    if (isSearch) {
+      notes = notes.map((n) =>
+        n.length <= NOTE_TRUNCATE_LIMIT ? n : `${n.slice(0, NOTE_TRUNCATE_LIMIT)}…（节选）`,
+      );
+    } else if (depth > 0) {
+      const edge = Math.max(1, Math.floor(NOTE_TRUNCATE_LIMIT / depth));
+      notes = notes.map((n) =>
+        n.length <= 2 * edge ? n : `${n.slice(0, edge)}\n（中间已省略）\n${n.slice(-edge)}`,
+      );
+    }
+    context.notes = notes.join("\n\n");
+    context.evidence = state.rounds.map((t) => ({
+      topic: t.topic,
+      refs: Object.keys(t.citations),
+    }));
+  }
+
+  if (isSearch) {
+    if (depth > 0 || current.dedicated) {
+      context.follow_up = current.title;
+    }
+    context.pending = (state.units ?? [])
+      .filter((u) => u !== current && u.status === "Pending")
+      .map((u) => u.title);
+  } else {
+    context.data_sources = dataSources(materials);
+  }
+
+  if (state.draft && Object.keys(state.draft).length > 0) {
+    context.completed_fields = state.draft;
+  }
+  if (state.unresolved && state.unresolved.length > 0) {
+    context.unresolved = state.unresolved;
+  }
+
+  return context;
+}

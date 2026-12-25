@@ -1,0 +1,15 @@
+node_modules
+dist
+.git
+.github
+fixtures
+tests
+.env
+.env.*
+!.env.example
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.log
+coverage
