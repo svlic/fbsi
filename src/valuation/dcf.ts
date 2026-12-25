@@ -62,6 +62,9 @@ export interface DcfComputation {
   taxRate: number;
   targetMargin: number | null;
   targetCapex: number | null;
+  targetDa: number | null;
+  targetNwc: number | null;
+  minorityInterest: number;
   reverse: [number, number] | null;
   scenarios: DcfScenarioPoint[];
   waccRates: number[];
@@ -81,7 +84,7 @@ export interface DcfRunOutcome {
 // Pure Math Engine
 // ---------------------------------------------------------------------------
 
-/** Run the 5-year FCFF DCF model with optional linear margin/CapEx glide to Year 5. */
+/** Run the 5-year FCFF DCF model with optional linear margin/CapEx/D&A/NWC glide to Year 5. */
 export function calculateDcf(
   inputs: DCFInputs,
   growth: number,
@@ -108,22 +111,27 @@ export function calculateDcf(
     parsed.target_capex_pct !== null && parsed.target_capex_pct !== undefined
       ? parsed.target_capex_pct
       : parsed.capex_pct_revenue;
+  const endDa =
+    parsed.target_da_pct !== null && parsed.target_da_pct !== undefined
+      ? parsed.target_da_pct
+      : parsed.da_pct_revenue;
+  const endNwc =
+    parsed.target_nwc_pct !== null && parsed.target_nwc_pct !== undefined
+      ? parsed.target_nwc_pct
+      : parsed.nwc_pct_revenue;
 
   for (let yearIdx = 1; yearIdx <= 5; yearIdx++) {
     const weight = yearIdx / 5;
     const margin = parsed.ebitda_margin + (endMargin - parsed.ebitda_margin) * weight;
     const capexPct = parsed.capex_pct_revenue + (endCapex - parsed.capex_pct_revenue) * weight;
+    const daPct = parsed.da_pct_revenue + (endDa - parsed.da_pct_revenue) * weight;
+    const nwcPct = parsed.nwc_pct_revenue + (endNwc - parsed.nwc_pct_revenue) * weight;
     sales *= 1 + growth;
     revenue.push(sales);
     const ebitdaVal = sales * margin;
     ebitda.push(ebitdaVal);
-    const da = sales * parsed.da_pct_revenue;
-    fcfs.push(
-      (ebitdaVal - da) * (1 - parsed.tax_rate) +
-        da -
-        sales * capexPct -
-        sales * parsed.nwc_pct_revenue,
-    );
+    const da = sales * daPct;
+    fcfs.push((ebitdaVal - da) * (1 - parsed.tax_rate) + da - sales * capexPct - sales * nwcPct);
   }
 
   let pv = 0;
@@ -132,7 +140,7 @@ export function calculateDcf(
   }
 
   // Steady state: exclude acquisition amortization and assume no ΔNWC.
-  const steadyDa = sales * Math.min(parsed.da_pct_revenue, endCapex);
+  const steadyDa = sales * Math.min(endDa, endCapex);
   const terminalFcf =
     (ebitda[ebitda.length - 1]! - steadyDa) * (1 - parsed.tax_rate) + steadyDa - steadyDa * (1 + g);
   if (terminalFcf <= 0 || wacc - g < 0.015) {
@@ -142,7 +150,8 @@ export function calculateDcf(
   const terminalValue = (terminalFcf * (1 + g)) / (wacc - g);
   const pvTerminal = terminalValue / (1 + wacc) ** fcfs.length;
   const enterprise = pv + pvTerminal;
-  const equity = enterprise - parsed.net_debt;
+  const minority = parsed.minority_interest ?? 0;
+  const equity = enterprise - parsed.net_debt - minority;
   const impliedPrice = equity / parsed.shares_outstanding;
   if (!Number.isFinite(impliedPrice)) {
     throw new Error("Non-finite implied price");
@@ -221,7 +230,7 @@ export function ttmBase(
   annualRow: FinancialRow | NormalizedFinancialRow,
   quarters: readonly FinancialRow[] | null | undefined,
   quote: IsoDate | string | null | undefined,
-  opts?: { allowHighCapex?: boolean },
+  opts?: { allowHighCapex?: boolean; allowNegativeEbit?: boolean },
 ): [FinancialRow | null, string | null] {
   const quoteDate = parseIsoDate(quote);
   const eligible = eligibleQuarters(quarters, quoteDate);
@@ -232,7 +241,9 @@ export function ttmBase(
 
   const flows = ["revenue", "ebit", "da", "capex"] as const;
   const maxCapex = opts?.allowHighCapex ? 2.0 : 1.0;
+  const allowNegativeEbit = Boolean(opts?.allowNegativeEbit);
   let ratioNote: string | null = null;
+  let ebitNote: string | null = null;
 
   for (let endIdx = eligible.length; endIdx >= 4; endIdx--) {
     const window = eligible.slice(endIdx - 4, endIdx);
@@ -269,8 +280,17 @@ export function ttmBase(
       }
       flowSums[k] = checked;
     }
-    if (!ok || flowSums.revenue <= 0 || flowSums.ebit <= 0) {
+    if (!ok || flowSums.revenue <= 0) {
       continue;
+    }
+    if (flowSums.ebit <= 0) {
+      if (!allowNegativeEbit || flowSums.ebit + flowSums.da <= 0) {
+        ebitNote ??=
+          `滚动四季（截至 ${latest.year}）EBIT 非正（${fmt(flowSums.ebit)}），` +
+          `不宜直接作为固定利润率 DCF 的盈利基期，暂以最近完整年报（${annualRow.year}）为基期；` +
+          "若处于转型/重投入期，建议配置目标利润率正常化参数或改用远期估值倍数。";
+        continue;
+      }
     }
 
     const cash = toNumber(latest.cash);
@@ -342,27 +362,33 @@ export function ttmBase(
       );
     }
 
-    return [
-      {
-        year: latest.year,
-        revenue: flowSums.revenue,
-        ebit: flowSums.ebit,
-        da: flowSums.da,
-        capex: flowSums.capex,
-        net_income: sumOptional("net_income"),
-        ocf: sumOptional("ocf"),
-        delta_nwc: nwcSum,
-        cash,
-        debt,
-        shares,
-        is_ttm: true,
-      },
-      notesParts.length > 0 ? notesParts.join("") : null,
-    ];
+    const minority = toNumber(latest.minority_interest);
+    const ttmRow: FinancialRow = {
+      year: latest.year,
+      revenue: flowSums.revenue,
+      ebit: flowSums.ebit,
+      da: flowSums.da,
+      capex: flowSums.capex,
+      net_income: sumOptional("net_income"),
+      ocf: sumOptional("ocf"),
+      delta_nwc: nwcSum,
+      cash,
+      debt,
+      shares,
+      is_ttm: true,
+    };
+    if (minority !== null && minority > 0) {
+      ttmRow.minority_interest = minority;
+    }
+
+    return [ttmRow, notesParts.length > 0 ? notesParts.join("") : null];
   }
 
   if (ratioNote) {
     return [null, ratioNote];
+  }
+  if (ebitNote) {
+    return [null, ebitNote];
   }
   const newest = postAnnual[postAnnual.length - 1]!.year;
   return [
@@ -392,6 +418,8 @@ export function computeDcfModel(
 
   const targetMargin = toNumber(assumptions.target_ebitda_margin);
   const targetCapex = toNumber(assumptions.target_capex_pct);
+  const targetDa = toNumber(assumptions.target_da_pct);
+  const targetNwc = toNumber(assumptions.target_nwc_pct);
   if (
     assumptions.target_ebitda_margin !== undefined &&
     assumptions.target_ebitda_margin !== null &&
@@ -406,6 +434,20 @@ export function computeDcfModel(
   ) {
     return { ok: false, warning: "target_capex_pct 数值无效，不做 DCF。" };
   }
+  if (
+    assumptions.target_da_pct !== undefined &&
+    assumptions.target_da_pct !== null &&
+    targetDa === null
+  ) {
+    return { ok: false, warning: "target_da_pct 数值无效，不做 DCF。" };
+  }
+  if (
+    assumptions.target_nwc_pct !== undefined &&
+    assumptions.target_nwc_pct !== null &&
+    targetNwc === null
+  ) {
+    return { ok: false, warning: "target_nwc_pct 数值无效，不做 DCF。" };
+  }
 
   const rev = row.revenue as number;
   const ebit = row.ebit as number;
@@ -415,6 +457,8 @@ export function computeDcfModel(
   const cash = row.cash as number;
   const shares = row.shares as number;
   const deltaNwc = row.delta_nwc ?? 0;
+  const rawMinority = toNumber(row.minority_interest);
+  const minorityInterest = rawMinority !== null && rawMinority > 0 ? rawMinority : 0;
 
   let inputs: DCFInputs;
   let base: DCFResult;
@@ -426,10 +470,13 @@ export function computeDcfModel(
       capex_pct_revenue: capex / rev,
       nwc_pct_revenue: deltaNwc / rev,
       net_debt: debt - cash,
+      ...(minorityInterest > 0 ? { minority_interest: minorityInterest } : {}),
       shares_outstanding: shares,
       tax_rate: taxRate,
       target_ebitda_margin: targetMargin,
       target_capex_pct: targetCapex,
+      ...(targetDa !== null ? { target_da_pct: targetDa } : {}),
+      ...(targetNwc !== null ? { target_nwc_pct: targetNwc } : {}),
     });
     base = calculateDcf(inputs, growth, wacc, terminalGrowth);
     if (base.equity_value <= 0) {
@@ -480,6 +527,9 @@ export function computeDcfModel(
       taxRate,
       targetMargin,
       targetCapex,
+      targetDa,
+      targetNwc,
+      minorityInterest,
       reverse,
       scenarios,
       waccRates,
@@ -522,18 +572,25 @@ export function presentDcf(
   const ratioDesc =
     `基期 EBITDA 率 ${pct(inputs.ebitda_margin)}` +
     (comp.targetMargin !== null ? `（5年线性过渡至 ${pct(comp.targetMargin)}）` : "") +
-    `、折旧摊销率 ${pct(inputs.da_pct_revenue)}、` +
-    `资本开支率 ${pct(inputs.capex_pct_revenue)}` +
+    `、折旧摊销率 ${pct(inputs.da_pct_revenue)}` +
+    (comp.targetDa !== null ? `（5年线性过渡至 ${pct(comp.targetDa)}）` : "") +
+    `、资本开支率 ${pct(inputs.capex_pct_revenue)}` +
     (comp.targetCapex !== null
       ? `（5年线性正常化至 ${pct(comp.targetCapex)}）`
       : "（预测期保持不变）") +
-    `、ΔNWC/收入 ${pct(inputs.nwc_pct_revenue)}`;
+    `、ΔNWC/收入 ${pct(inputs.nwc_pct_revenue)}` +
+    (comp.targetNwc !== null ? `（5年线性过渡至 ${pct(comp.targetNwc)}）` : "");
+
+  const equityFormula =
+    comp.minorityInterest > 0
+      ? "每股价值=(五年 FCFF 现值+终值现值−净负债−少数股东权益)/股数。表内四舍五入，计算用原值。"
+      : "每股价值=(五年 FCFF 现值+终值现值−净负债)/股数。表内四舍五入，计算用原值。";
 
   notes.push(
     `【模型公式】${baseDesc}。${ratioDesc}。\n` +
       "FCFF=EBIT×(1−税率)+折旧摊销−资本开支−ΔNWC；稳态按第五年收入计算，折旧率取原折旧率与末年资本开支率较低者，" +
       "EBIT=EBITDA−稳态折旧，资本开支=稳态折旧×(1+g)，ΔNWC 假设为零；终值=稳态 FCFF×(1+g)/(WACC−g)；" +
-      "每股价值=(五年 FCFF 现值+终值现值−净负债)/股数。表内四舍五入，计算用原值。",
+      equityFormula,
   );
 
   if (comp.highCapexWarning) {
@@ -542,6 +599,7 @@ export function presentDcf(
     );
   }
 
+  const endDa = comp.targetDa ?? inputs.da_pct_revenue;
   const forecast: string[][] = [
     ["基期后", "收入", "EBITDA", "EBIT", "税后经营利润", "FCFF", "FCFF 现值"],
   ];
@@ -550,7 +608,8 @@ export function presentDcf(
     const sales = base.projected_revenue[i]!;
     const ebitdaVal = base.projected_ebitda[i]!;
     const fcf = base.projected_fcf[i]!;
-    const ebit = ebitdaVal - sales * inputs.da_pct_revenue;
+    const daPct = inputs.da_pct_revenue + (endDa - inputs.da_pct_revenue) * (t / 5);
+    const ebit = ebitdaVal - sales * daPct;
     const discounted = fcf / (1 + wacc) ** t;
     forecast.push([
       `第${t}年`,
@@ -576,6 +635,7 @@ export function presentDcf(
     ["终值现值", fmt(base.pv_terminal)],
     ["企业价值", fmt(base.enterprise_value)],
     ["减：净负债", fmt(inputs.net_debt)],
+    ...(comp.minorityInterest > 0 ? [["减：少数股东权益", fmt(comp.minorityInterest)]] : []),
     ["股权价值", fmt(base.equity_value)],
     ["股数（百万）", fmt(row.shares)],
     [`每股价值（${currency}）`, fmt(fair)],
@@ -669,6 +729,8 @@ export function runDcf(
   const tax = assumptions.tax_rate as number;
   const targetMargin = toNumber(assumptions.target_ebitda_margin);
   const targetCapex = toNumber(assumptions.target_capex_pct);
+  const targetDa = toNumber(assumptions.target_da_pct);
+  const targetNwc = toNumber(assumptions.target_nwc_pct);
   if (
     assumptions.target_ebitda_margin !== undefined &&
     assumptions.target_ebitda_margin !== null &&
@@ -685,6 +747,22 @@ export function runDcf(
     warnings.push("target_capex_pct 数值无效，不做 DCF。");
     return null;
   }
+  if (
+    assumptions.target_da_pct !== undefined &&
+    assumptions.target_da_pct !== null &&
+    targetDa === null
+  ) {
+    warnings.push("target_da_pct 数值无效，不做 DCF。");
+    return null;
+  }
+  if (
+    assumptions.target_nwc_pct !== undefined &&
+    assumptions.target_nwc_pct !== null &&
+    targetNwc === null
+  ) {
+    warnings.push("target_nwc_pct 数值无效，不做 DCF。");
+    return null;
+  }
 
   const assumeParts = [
     `未来五年收入年增 ${pct(growth)}`,
@@ -697,6 +775,12 @@ export function runDcf(
   }
   if (targetCapex !== null) {
     assumeParts.push(`第 5 年正常化资本开支率 ${pct(targetCapex)}`);
+  }
+  if (targetDa !== null) {
+    assumeParts.push(`第 5 年正常化折旧摊销率 ${pct(targetDa)}`);
+  }
+  if (targetNwc !== null) {
+    assumeParts.push(`第 5 年正常化 ΔNWC/收入 ${pct(targetNwc)}`);
   }
   notes.push(`【核心假设】自主假设（非一致预期）：${assumeParts.join("，")}。`);
 

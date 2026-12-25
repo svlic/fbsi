@@ -80,7 +80,7 @@ const COMPARABLES_SPEC: FieldSpec = {
   name: "comparables",
   columns: ["代码", "依据"],
   minRows: 0,
-  maxRows: 3,
+  maxRows: 5,
 };
 
 export const planStep: StepSlice = {
@@ -106,7 +106,7 @@ export const planStep: StepSlice = {
     if ("topics" in fields) {
       out += "若产品量价和产能周期主导盈利（如存储制造商），另给顶层 cyclical:true。";
       out +=
-        "另给顶层 comparables，最多3行，每行是 [Yahoo 股票代码, 核心盈利业务重合点和可比边界（含 [plan:编号]）]。profile.peers 非空时只从中筛选，否则根据网页证据选上市同业。仅属同一行业、上下游或客户自研产品不构成估值可比，留给行业分析。无合适样本返回 []。";
+        "另给顶层 comparables，尽量选 2 至 5 家上市同业（最多 5 行），每行是 [Yahoo 股票代码, 核心业务重合点、行业可比属性与边界（含 [plan:编号]）]。profile.peers 非空时优先从中筛选，不足时可结合网页证据补充同类型上市公司（兼顾直接产品竞争对手与同商业模式/同行业估值参照，并在依据中注明差异边界，避免仅选1家导致无法做同业倍数对照）。完全无上市可比样本才返回 []。";
       out +=
         "topics 按重要性列1至3个能改变判断的专题。用户明确问的优先，否则按公司发展阶段与经营矛盾选题。每行依次为公司专题标题（≤40字）、负责分支（业务产品用 business，供需竞争用 industry，财务资本用 quality）、具体可查的问题（≤300字）、下期可核对的指标名（≤60字）、含 [plan:编号] 的事实依据。仅最后一列放引用。各行标题、问题和指标分别唯一，不按分支凑数。";
     }
@@ -136,12 +136,18 @@ export const planStep: StepSlice = {
         } catch {
           throw helpers.outputError("同业股票代码格式错误");
         }
+        if (code in peers || !/\[plan:\d+\]/.test(basis)) {
+          throw helpers.outputError("同业代码须唯一且有 [plan:编号] 依据");
+        }
         if (
-          code in peers ||
-          (candidates !== null && !candidates.includes(code)) ||
-          !/\[plan:\d+\]/.test(basis)
+          candidates !== null &&
+          !candidates.includes(code) &&
+          compRows.length <= candidates.length
         ) {
-          throw helpers.outputError("同业须来自候选清单，代码唯一且有 [plan:编号] 依据");
+          // Allow supplementing when candidates has fewer than 2 entries or when expanding peer coverage
+          if (candidates.length >= 3) {
+            throw helpers.outputError("同业须优先来自候选清单，代码唯一且有 [plan:编号] 依据");
+          }
         }
         peers[code] = basis;
       }

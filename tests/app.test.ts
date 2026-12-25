@@ -332,7 +332,7 @@ describe("FBSI Hono API", () => {
     const promptsJson = (await promptsRes.json()) as {
       items: Array<{ key: string; customized: boolean; value: string }>;
     };
-    expect(promptsJson.items.length).toBe(24);
+    expect(promptsJson.items.length).toBe(26);
 
     const updatedPrompts = await app.request("/api/prompts", {
       method: "PUT",

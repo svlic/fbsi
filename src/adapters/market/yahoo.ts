@@ -531,7 +531,13 @@ function parseStatementRows(
       "operatingCashFlow",
       "cashFlowFromContinuingOperatingActivities",
     ),
-    cash: pickLine(balance, "Cash And Cash Equivalents", "cashAndCashEquivalents"),
+    cash: pickLine(
+      balance,
+      "Cash Cash Equivalents And Short Term Investments",
+      "cashCashEquivalentsAndShortTermInvestments",
+      "Cash And Cash Equivalents",
+      "cashAndCashEquivalents",
+    ),
     debt: pickLine(balance, "Total Debt", "totalDebt"),
     shares: pickLine(balance, "Ordinary Shares Number", "ordinarySharesNumber"),
   };
@@ -543,10 +549,12 @@ function parseStatementRows(
     "changeInWorkingCapital",
   );
   const optionalLines: Record<
-    "common_equity" | "inventory" | "gross_profit",
+    "common_equity" | "minority_interest" | "operating_income" | "inventory" | "gross_profit",
     Record<string, unknown>
   > = {
     common_equity: pickLine(balance, "Common Stock Equity", "commonStockEquity"),
+    minority_interest: pickLine(balance, "Minority Interest", "minorityInterest"),
+    operating_income: pickLine(income, "Operating Income", "operatingIncome"),
     inventory: pickLine(balance, "Inventory", "inventory"),
     gross_profit: pickLine(income, "Gross Profit", "grossProfit"),
   };
@@ -780,20 +788,23 @@ function extractRatios(quote: Record<string, unknown>): Omit<PeerMultiples, "dat
     return {};
   }
   const eps = safeFloat(quote.trailingEps);
+  const fwdEps = safeFloat(quote.forwardEps);
   const price = safeFloat(quote.regularMarketPrice);
   let pe = safeFloat(quote.trailingPE);
   if (pe === null && eps !== null && eps !== 0 && price !== null && price > 0) {
     pe = price / eps;
   }
-  const candidates: Record<"pe" | "ev_ebitda" | "ev_sales" | "pb", number | null> = {
+  const fwdPe = safeFloat(quote.forwardPE);
+  const candidates: Record<"pe" | "forward_pe" | "ev_ebitda" | "ev_sales" | "pb", number | null> = {
     pe: eps !== null && eps <= 0 ? null : pe,
+    forward_pe: fwdEps !== null && fwdEps <= 0 ? null : fwdPe,
     ev_ebitda: safeFloat(quote.enterpriseToEbitda),
     ev_sales: safeFloat(quote.enterpriseToRevenue),
     pb: safeFloat(quote.priceToBook),
   };
   const out: Omit<PeerMultiples, "date"> = {};
   for (const [k, v] of Object.entries(candidates) as Array<
-    ["pe" | "ev_ebitda" | "ev_sales" | "pb", number | null]
+    ["pe" | "forward_pe" | "ev_ebitda" | "ev_sales" | "pb", number | null]
   >) {
     if (v !== null && Number.isFinite(v) && v > 0) {
       out[k] = v;

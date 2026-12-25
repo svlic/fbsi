@@ -229,7 +229,7 @@ describe("MarketDataAdapter — 21 edge-case scenarios", () => {
     );
     expect(peers.multiples).toEqual({
       AMD: { date: "2024-01-01", pe: 30, ev_ebitda: 18 },
-      AVGO: { date: "2024-01-01", pb: 4 },
+      AVGO: { date: "2024-01-01", forward_pe: 12, pb: 4 },
     });
     expect(String(peers.AMD)).toContain("30.00 倍");
     expect(String(peers.AMD)).toContain("预期市盈率 暂无");
@@ -243,6 +243,45 @@ describe("MarketDataAdapter — 21 edge-case scenarios", () => {
 
     const empty = await adapter.fetchPeers("NVDA", []);
     expect(new Set(Object.keys(empty))).toEqual(new Set(["source", "date", "multiples"]));
+  });
+
+  it("4b. prefers Cash & Short Term Investments, extracts Minority Interest & Operating Income, and covers INTC peers", async () => {
+    expect(defaultPeers("INTC")).toEqual(["AMD", "TXN", "TSM", "QCOM"]);
+    const adapter = createMarketDataAdapter({
+      yahoo: createFakeYahoo({
+        quoteInfo: async (symbol) => ({
+          symbol,
+          quoteType: "EQUITY",
+          financialCurrency: "USD",
+        }),
+        statement: async (_symbol, kind): Promise<StatementTable | null> => {
+          if (kind === "income_stmt") {
+            return {
+              "Total Revenue": { "2025-12-31": 52_853e6 },
+              "Net Income": { "2025-12-31": -267e6 },
+              EBIT: { "2025-12-31": 2_648e6 },
+              "Operating Income": { "2025-12-31": 2_522e6 },
+            };
+          }
+          if (kind === "balance_sheet") {
+            return {
+              "Cash Cash Equivalents And Short Term Investments": { "2025-12-31": 37_416e6 },
+              "Cash And Cash Equivalents": { "2025-12-31": 14_265e6 },
+              "Total Debt": { "2025-12-31": 46_585e6 },
+              "Minority Interest": { "2025-12-31": 12_079e6 },
+              "Ordinary Shares Number": { "2025-12-31": 4_994e6 },
+            };
+          }
+          return null;
+        },
+      }),
+      secUserAgent: null,
+    });
+    const fin = await adapter.fetchFinancials("INTC");
+    expect(fin.rows).toHaveLength(1);
+    expect(fin.rows[0]!.cash).toBe(37_416);
+    expect(fin.rows[0]!.minority_interest).toBe(12_079);
+    expect(fin.rows[0]!.operating_income).toBe(2_522);
   });
 
   // 5. incomplete company quote does not block refresh

@@ -474,3 +474,259 @@ describe("valuationNumbersEqual numeric verification", () => {
     expect(valuationNumbersEqual(aLegacy, { ...bLegacy, tables: mutatedTables })).toBe(false);
   });
 });
+
+describe("Forward multiple valuation (forward_pe & forward_ev_sales) and DCF normalization upgrades", () => {
+  const intcProfile = {
+    name: "Intel Corporation",
+    industry: "Semiconductors",
+    currency: "USD",
+    peers: ["AMD", "TXN", "TSM", "QCOM"],
+  };
+
+  // Real INTC Q3 2026 / FY2025 data (with Cash & Short-Term Investments + Minority Interest fixed)
+  const intcFinancials = {
+    currency: "USD",
+    date: "2025-12-31",
+    rows: [
+      {
+        year: "2025-12-31",
+        revenue: 52853,
+        net_income: -267,
+        ebit: 2648,
+        da: 11706,
+        capex: 14646,
+        ocf: 9697,
+        cash: 37416, // Cash 14,265 + Short-Term Investments 23,151
+        debt: 46585,
+        minority_interest: 12079,
+        shares: 4994,
+        delta_nwc: 1747,
+        common_equity: 114281,
+      },
+    ],
+    quarters: [
+      {
+        year: "2025-12-31",
+        revenue: 13674,
+        net_income: -591,
+        ebit: 621,
+        da: 3027,
+        capex: 3488,
+        ocf: 4288,
+        cash: 37416,
+        debt: 46585,
+        minority_interest: 12079,
+        shares: 4994,
+        delta_nwc: -459,
+      },
+      {
+        year: "2026-03-31",
+        revenue: 13577,
+        net_income: -3728,
+        ebit: -3682,
+        da: 3136,
+        capex: 3636,
+        ocf: 1096,
+        cash: 40000,
+        debt: 45031,
+        minority_interest: 13000,
+        shares: 5023,
+        delta_nwc: 3498,
+      },
+      {
+        year: "2026-06-30",
+        revenue: 16128,
+        net_income: -11033,
+        ebit: -10498,
+        da: 3224,
+        capex: 2556,
+        ocf: 7006,
+        cash: 45000,
+        debt: 50537,
+        minority_interest: 15000,
+        shares: 5043,
+        delta_nwc: -1227,
+      },
+      {
+        year: "2026-09-30",
+        revenue: 16513,
+        net_income: 3320,
+        ebit: 4306,
+        da: 3232,
+        capex: 4024,
+        ocf: 5082,
+        cash: 54005, // Q3 2026 cash + short-term investments
+        debt: 50134,
+        minority_interest: 16642,
+        shares: 5310,
+        delta_nwc: 1000,
+      },
+    ],
+  };
+
+  const intcPrices = { price: 57.07, currency: "USD", date: "2026-12-24" };
+
+  const intcConsensus = {
+    source: "Yahoo Finance",
+    date: "2026-12-25",
+    平均目标价: 86.81,
+    报价币种: "USD",
+    分析师人数: 42,
+    "本财年预期 EPS": 1.49,
+    "远期 EPS": 1.79,
+    estimates: [
+      { year: 2026, currency: "USD", basis: "Yahoo non-GAAP", eps: 1.48572, revenue: 61785.08 },
+      { year: 2027, currency: "USD", basis: "Yahoo non-GAAP", eps: 1.79401, revenue: 69212.08 },
+    ],
+  };
+
+  const intcPeers = {
+    source: "Yahoo Finance",
+    date: "2026-12-25",
+    multiples: {
+      AMD: { date: "2026-12-25", pe: 102.8, forward_pe: 27.33, ev_sales: 17.22 },
+      TXN: { date: "2026-12-25", pe: 34.0, forward_pe: 28.5, ev_sales: 10.5 },
+      TSM: { date: "2026-12-25", pe: 24.0, forward_pe: 20.1, ev_sales: 9.2 },
+    },
+  };
+
+  it("computes forward_pe valuation with peer calibration, discounting, and scenarios (INTC regression)", () => {
+    const out = calculate(
+      intcProfile,
+      intcFinancials,
+      intcPrices,
+      {
+        metric_year: 2027,
+        forward_metric: 1.794,
+        multiple: 30,
+        bear_multiple: 24,
+        bull_multiple: 38,
+        bear_metric: 1.6,
+        bull_metric: 1.98,
+        basis: "参照摩根士丹利(38x FY27E)与同业AMD/TXN远期市盈率(27-29x)校准。[industry:1]",
+      },
+      intcConsensus,
+      intcPeers,
+      "forward_pe",
+    );
+
+    expect(() => ValuationOutputSchema.parse(out)).not.toThrow();
+    expect(out.metrics?.method).toBe("forward_pe");
+    expect(out.metrics?.metric_year).toBe(2027);
+    expect(out.metrics?.target_multiple).toBe(30);
+    expectClose(out.metrics?.peer_multiple ?? 0, 27.33, "peer forward_pe median");
+    // 1.794 * 30 = 53.82 USD (realistic vs $57.07 market price, instead of broken $15.46!)
+    expectClose(out.metrics?.fair_value ?? 0, 53.82, "forward_pe base fair value");
+    expect(out.as_of).toBe("2026-09-30");
+    expect(out.tables.some((t) => t.slot === "forward_valuation")).toBe(true);
+    expect(out.tables.some((t) => t.slot === "forward_scenarios")).toBe(true);
+    expect(valuationNumbersEqual(out, out)).toBe(true);
+
+    // Multi-year discounting (e.g. BofA-style 2030E EPS discounted 2 years at 10%)
+    const discounted = calculate(
+      intcProfile,
+      intcFinancials,
+      intcPrices,
+      {
+        metric_year: 2030,
+        forward_metric: 5.89,
+        multiple: 20,
+        bear_multiple: 16,
+        bull_multiple: 24,
+        discount_years: 2,
+        discount_rate: 0.1,
+        basis: "参照美银2030E EPS折现方法检验。[industry:2]",
+      },
+      intcConsensus,
+      intcPeers,
+      "forward_pe",
+    );
+    expectClose(
+      discounted.metrics?.fair_value ?? 0,
+      (5.89 * 20) / 1.1 ** 2,
+      "discounted forward_pe",
+    );
+  });
+
+  it("computes forward_ev_sales valuation with latest net cash and minority interest bridge (INTC regression)", () => {
+    const out = calculate(
+      intcProfile,
+      intcFinancials,
+      intcPrices,
+      {
+        metric_year: 2027,
+        forward_metric: 69212.08,
+        multiple: 4.5,
+        bear_multiple: 3.5,
+        bull_multiple: 5.5,
+        basis: "参照Bernstein(约5x远期EV/Sales)并扣减净负债与少数股东权益。[industry:3]",
+      },
+      intcConsensus,
+      intcPeers,
+      "forward_ev_sales",
+    );
+
+    expect(() => ValuationOutputSchema.parse(out)).not.toThrow();
+    expect(out.metrics?.method).toBe("forward_ev_sales");
+    // EV = 69212.08 * 4.5 = 311,454.36; Net Debt = 50,134 - 54,005 = -3,871; Minority = 16,642
+    // Equity = 311,454.36 - (-3,871) - 16,642 = 298,683.36; / 5,310 = 56.249 USD (right near $57.07!)
+    const expected = (69212.08 * 4.5 - (50134 - 54005) - 16642) / 5310;
+    expectClose(out.metrics?.fair_value ?? 0, expected, "forward_ev_sales fair value");
+    const bridge = out.tables.find((t) => t.slot === "forward_valuation");
+    expect(bridge?.rows.some((r) => r[0] === "减：少数股东权益")).toBe(true);
+    expect(valuationNumbersEqual(out, out)).toBe(true);
+  });
+
+  it("ttmBase truthfully reports negative EBIT when unnormalized, and enables TTM when target_ebitda_margin is set", () => {
+    const annualRow = intcFinancials.rows[0]!;
+    const [rejectedRow, rejectedNote] = ttmBase(annualRow, intcFinancials.quarters, "2026-12-24", {
+      allowHighCapex: false,
+      allowNegativeEbit: false,
+    });
+    expect(rejectedRow).toBeNull();
+    expect(rejectedNote).toContain("EBIT 非正");
+    expect(rejectedNote).not.toContain("缺少完整连续四季现金流");
+
+    const [acceptedRow] = ttmBase(annualRow, intcFinancials.quarters, "2026-12-24", {
+      allowHighCapex: true,
+      allowNegativeEbit: true,
+    });
+    expect(acceptedRow).not.toBeNull();
+    expect(acceptedRow!.year).toBe("2026-09-30");
+    expect(acceptedRow!.revenue).toBe(13674 + 13577 + 16128 + 16513);
+    expect(acceptedRow!.minority_interest).toBe(16642);
+  });
+
+  it("supports DCF target_da_pct, target_nwc_pct, and minority_interest normalization without breaking legacy DCF", () => {
+    const out = calculate(
+      intcProfile,
+      intcFinancials,
+      intcPrices,
+      {
+        growth: 0.1,
+        wacc: 0.09,
+        terminal_growth: 0.025,
+        tax_rate: 0.2,
+        target_ebitda_margin: 0.38,
+        target_capex_pct: 0.2,
+        target_da_pct: 0.18,
+        target_nwc_pct: 0.0,
+      },
+      intcConsensus,
+      intcPeers,
+      "dcf",
+    );
+
+    expect(() => ValuationOutputSchema.parse(out)).not.toThrow();
+    expect(out.metrics?.is_ttm).toBe(true);
+    expect(out.as_of).toBe("2026-09-30");
+    // Anchored to Q3 2026 TTM ($59.89B rev, net cash $3.87B, minority $16.64B, D&A->18%, NWC->0%)
+    // Produces ~$27.11, significantly higher and cleaner than the stale $15.46 FY25 DCF
+    expect(out.metrics?.fair_value ?? 0).toBeGreaterThan(25);
+    expect(out.notes).toContain("正常化折旧摊销率 18.00%");
+    expect(out.notes).toContain("正常化 ΔNWC/收入 0.00%");
+    const bridge = out.tables.find((t) => t.slot === "dcf_bridge");
+    expect(bridge?.rows.some((r) => r[0] === "减：少数股东权益")).toBe(true);
+    expect(valuationNumbersEqual(out, out)).toBe(true);
+  });
+});

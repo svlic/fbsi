@@ -99,6 +99,9 @@ export function searchLimit(
   if (step === "quality" && methodFor(data, valuationHooks) === "cycle") {
     // Cycle DCF schedules 2 dedicated search units alongside topic searches.
     limit = Math.max(limit, 5);
+  } else if (step === "industry") {
+    // Industry schedules a dedicated broker & peer valuation-methodology search alongside topic searches.
+    limit = Math.max(limit, 4);
   }
   return Math.min(MAX_SEARCHES, Math.max(1, limit));
 }
@@ -417,7 +420,16 @@ export async function analyzeStep(
     state.requests = 0;
     state.draft = {};
 
-    if (step === "review") {
+    if (step === "industry") {
+      state.units.push(
+        createUnit(
+          "检索最新财报后3至6家署名券商及研究机构对本标的的估值方法、目标价与核心假设（注明PE/EV-EBITDA/EV-Sales/PB/SOTP/DCF及预测年份与倍数），并核查同业及该行业常用主流估值方法与适用条件",
+          0,
+          null,
+          { dedicated: true },
+        ),
+      );
+    } else if (step === "review") {
       state.units = [
         createUnit("核查核心风险、上行催化与估值方法复核"),
         createUnit(

@@ -71,8 +71,8 @@ export function compactRefs(
 }
 
 function isReviewScenarioTable(table: TableBlock): boolean {
-  if (table.slot) return table.slot === "dcf_scenarios";
-  return table.title.startsWith("收入增速情景");
+  if (table.slot) return table.slot === "dcf_scenarios" || table.slot === "forward_scenarios";
+  return table.title.startsWith("收入增速情景") || table.title.includes("情景分析");
 }
 
 function isReviewCoreValuationTable(table: TableBlock): boolean {
@@ -81,14 +81,16 @@ function isReviewCoreValuationTable(table: TableBlock): boolean {
       table.slot === "dcf_bridge" ||
       table.slot === "dcf_sensitivity" ||
       table.slot === "trailing_pe" ||
-      table.slot === "relative_valuation"
+      table.slot === "relative_valuation" ||
+      table.slot === "forward_valuation"
     );
   }
   return (
     table.title.startsWith("基准估值") ||
     table.title.startsWith("每股价值敏感性") ||
     table.title.startsWith("滚动盈利") ||
-    table.title.startsWith("同业")
+    table.title.startsWith("同业") ||
+    table.title.includes("估值桥")
   );
 }
 

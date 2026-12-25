@@ -9,6 +9,7 @@ import { z } from "zod";
 import { normalizeCitations } from "../shared/citations.js";
 import { METHOD_NAMES } from "../shared/constants.js";
 import type {
+  ConsensusSnapshot,
   CycleModel,
   Filing,
   FinancialRow,
@@ -23,7 +24,17 @@ import type {
   StepState,
   Stress,
 } from "../shared/contracts.js";
-import { anchor, disclosed, framework, project, relativeInputs } from "../valuation/index.js";
+import {
+  anchor,
+  computeForwardMultiple,
+  disclosed,
+  type ForwardInputEntry,
+  type ForwardMethodKey,
+  forwardRelativeInputs,
+  framework,
+  project,
+  relativeInputs,
+} from "../valuation/index.js";
 import { businessStep } from "./business.js";
 import { industryStep } from "./industry.js";
 import { planStep } from "./plan.js";
@@ -66,6 +77,14 @@ export interface StepValuationHooks {
     prices: Partial<MarketPrices>,
     peers: Partial<PeersSnapshot>,
   ) => Record<string, unknown>;
+  forwardRelativeInputs: (
+    profile: Partial<ProfileSnapshot>,
+    financials: FinancialSnapshot,
+    prices: Partial<MarketPrices>,
+    consensus: Partial<ConsensusSnapshot>,
+    peers: Partial<PeersSnapshot>,
+  ) => Partial<Record<ForwardMethodKey, ForwardInputEntry>>;
+  computeForwardMultiple: typeof computeForwardMultiple;
   disclosed: (quarters: readonly FinancialRow[], filings: readonly Filing[]) => FinancialRow[];
   anchor: (
     row: FinancialRow,
@@ -87,6 +106,10 @@ export const DEFAULT_VALUATION_HOOKS: StepValuationHooks = {
   framework: (profile, financials) => framework(profile, financials),
   relativeInputs: (profile, financials, prices, peers) =>
     relativeInputs(profile, financials, prices, peers),
+  forwardRelativeInputs: (profile, financials, prices, consensus, peers) =>
+    forwardRelativeInputs(profile, financials, prices, consensus, peers),
+  computeForwardMultiple: (key, inputs, assumptions, price) =>
+    computeForwardMultiple(key, inputs, assumptions, price),
   disclosed: (quarters, filings) => disclosed(quarters, filings),
   anchor: (row, quarters, quote) => anchor(row, quarters, quote ?? undefined),
   project: (row, rates, cycle, price, shock, capexScale, opts) =>
@@ -207,11 +230,17 @@ export const SCOPES: Readonly<Record<StepKey, Record<string, string | string[]>>
 export const METHODS: Readonly<Record<string, string>> = {
   cycle:
     "核查周期位置及盈利正常化程度。若选周期 DCF，把锁价、供需反转、投产、良率、单位成本和受限现金映射到对应年份的量价及再投资。",
-  dcf: "核查基期（优先最新 10-Q 滚动四季 TTM，兼顾年报趋势）利润率与资本开支强度能否持续。若处于高资本开支扩张期（如 CapEx/收入 >30% 或高于 EBITDA 利润率），须给出第5年正常化 target_capex_pct 与 target_ebitda_margin，避免机械外推峰值资本开支；若行情数据源的最新 10-Q 缺现金流或资产负债字段，须查最新 10-Q 原表填入 filings。",
+  dcf: "核查基期（优先最新 10-Q 滚动四季 TTM，兼顾年报趋势）利润率、折旧摊销、营运资本与资本开支强度能否持续。若处于高资本开支扩张期（如 CapEx/收入 >25% 或高于 EBITDA 率）、折旧高峰或单年 ΔNWC 异动，须给出第5年正常化 target_capex_pct、target_ebitda_margin、target_da_pct、target_nwc_pct，避免机械外推峰值投入或一次性波动导致估值失真；核实短期投资与少数股东权益；若行情数据源的最新 10-Q 缺现金流或资产负债字段，须查最新 10-Q 原表填入 filings。",
   pe: "核对滚动净利润、一次性损益及摊薄风险，判断与样本的盈利增速和质量是否可比。",
+  forward_pe:
+    "核对远期一致预期 EPS 口径（GAAP vs non-GAAP、股权激励处理与稀释股本）、最新盈利指引与利润率修复路径；结合同业远期市盈率中位数与合理券商目标倍数，给出有充分依据的目标远期市盈率及悲观/基准/乐观情景，并校验现价隐含远期倍数。",
   pb: "核对普通股权益、资产减值和可持续 ROE，判断同业市净率能否用于本公司。",
-  ev_ebitda: "核对滚动 EBIT 加折旧摊销、租赁负债及净债务，比较维持性资本开支强度。",
-  ev_sales: "核对滚动收入和净债务，检验样本毛利率、收入确认和盈亏平衡路径的可比性。",
+  ev_ebitda:
+    "核对滚动 EBIT 加折旧摊销、租赁负债、短期投资、少数股东权益及净债务，比较维持性资本开支强度。",
+  ev_sales:
+    "核对滚动收入、净债务（含短期投资）和少数股东权益，检验样本毛利率、收入确认和盈亏平衡路径的可比性。",
+  forward_ev_sales:
+    "核对远期一致预期收入、最新指引与产品组合变化，核实最新期末现金（含短期投资）、总债务、少数股东权益及稀释股数；结合同业 EV/销售额与合理券商倍数，结合目标毛利率与资本开支强度确定合理目标倍数及悲观/基准/乐观情景。",
   none: "核查当前缺失的估值条件，明确哪些经营证据或同业数据能支持重新估值。",
   financial: "按金融业务核查资本充足性、资产质量和股东回报，结合可核实的净资产和市净率判断定价。",
   property: "按信托类型核查可分配现金、分派覆盖、资产净值与再融资风险。",
@@ -270,7 +299,7 @@ export const PROMPT_SPECS: readonly PromptSpec[] = [
     label: "正文篇幅与首句规范",
     description: "控制正文段落长度和结论句风格（与校验器 450 字上限对齐，避免重试浪费 Token）",
     default:
-      "每个正文键以一句可独立阅读的判断开头（不超过34字），再用两段以内交代关键证据和改变判断的条件。每键严格控制在300字以内（绝不超过420字），abstract 限150字。表格单元格只写一个要点。",
+      "每个正文键以一句可独立阅读的判断开头（不超过34字），再用两段以内交代关键证据和改变判断的条件。每键严格控制在300字以内（绝不超过420字），abstract 限150字，method_rationale 限600字。表格单元格只写一个要点。",
   },
   // --- 节点聚焦与特色规则 ---
   {
@@ -279,7 +308,7 @@ export const PROMPT_SPECS: readonly PromptSpec[] = [
     label: "研究主管 · 规划检索重点",
     description: "plan 节点制定研究议题与同业清单时的重点指令",
     default:
-      "核实公司主营和最近披露期间、核实与用户问题最相关的一项经营指标。从最新披露找出会改变定价的具体争议；有用户问题时先核对其前提。核实哪些上市公司与核心盈利业务争夺同一客户预算、股票代码和业务差异。本节点只负责确立研究议题与同业名单，不提前深挖应由下游分支核查的财务/合同细节。",
+      "核实公司主营和最近披露期间、核实与用户问题最相关的一项经营指标。从最新披露找出会改变定价的具体争议；有用户问题时先核对其前提。核实 2 至 5 家与核心业务或商业模式可比的上市同业（含股票代码、业务重合点及可比边界），确保下游可开展同业估值对照。本节点只负责确立研究议题与同业名单，不提前深挖应由下游分支核查的财务/合同细节。",
   },
   {
     key: "step.business.focus",
@@ -295,7 +324,7 @@ export const PROMPT_SPECS: readonly PromptSpec[] = [
     label: "行业分析师 · 供需竞争与选法重点",
     description: "industry 节点的供需、竞争及估值方法选择检索指引",
     default:
-      "核查上下游供需变化、核查核心对手同期可比经营或产品数据。查本标的近期券商或独立研究机构原始报告，记录机构、日期、明确采用的方法、指标期间和理由。对照核心业务相似公司的研报方法与适用条件。只有评级或目标价不能反推方法，查不到就标明。",
+      "核查上下游供需变化与核心对手同期可比经营数据。系统检索 3 至 6 家署名券商/研究机构对本标的的最新估值方法（如远期PE、远期EV/Sales、EV/EBITDA、PB、SOTP或DCF）、预测年份、目标倍数与假设，并独立分析各券商方法的合理性；同时检索同业（同类型公司）及该行业在当前发展阶段的常用估值范式与适用边界，为科学选法提供充分论证。只有评级或目标价而无方法说明的须标明缺口。",
   },
   {
     key: "step.industry.extra",
@@ -311,7 +340,8 @@ export const PROMPT_SPECS: readonly PromptSpec[] = [
     group: "节点职责",
     label: "财务分析师 · 财务质量与假设重点",
     description: "quality 节点的现金流拆解、资本结构与预测假设检索指引",
-    default: "查最新季报或中报及可比期，拆解盈利与现金流差异、核查资本结构、指引与预测假设。",
+    default:
+      "查最新季报或中报及可比期，拆解盈利与现金流差异，核实短期投资、债务、少数股东权益与稀释股本；对照选定估值方法、券商方法基准与市场一致预期，核查管理层指引并校准核心预测或倍数假设。",
   },
   {
     key: "step.review.focus",
@@ -319,14 +349,14 @@ export const PROMPT_SPECS: readonly PromptSpec[] = [
     label: "终审主管 · 反证与市场预期重点",
     description: "review 节点的独立复核、多机构券商覆盖与估值方法对齐指引",
     default:
-      "核查最可能推翻增长假设的下行风险与上行催化，独立核对所选主方法与机构原文、同业做法是否吻合，核对时期、单位和统计范围；单独检索最新财报后4至6家不同署名券商/研究机构的评级、日期、目标价、估值方法及核心假设，以便与自主估值对齐对比。",
+      "核查最可能推翻增长假设的下行风险与上行催化，独立核对所选主方法与机构原文、同业做法及现价/共识目标价的吻合度与分歧原因（若偏离过大须排查数据口径与方法合理性）；补充核查最新财报后 4 至 6 家不同署名券商/研究机构的评级、日期、目标价、估值方法及核心假设，以便与自主估值对齐对比。",
   },
   {
     key: "step.review.strategy",
     group: "节点职责",
     label: "终审主管 · 交易情景与技术面结合规范",
     description: "控制交易情景与风险控制表格的左侧/右侧策略与技术面结合要求",
-    default: `strategy 用3至5行，首列明确区分短线交易（标明右侧/左侧属性）和长期建仓（标明左侧/右侧属性）。须结合 prices 中的均线位置、趋势阶段、关键支撑阻力及量能解释为何短线与长线分别采用右侧或左侧策略；短线写量价确认与止损，长期按估值上限、基本面兑现与技术企稳决定是否分批买入，另列恶化时退出条件。每格不超过${STRATEGY_MAX_CELL_CHARS}字。缺证据写观望及补证条件，不假定用户持仓。`,
+    default: `strategy 用3至5行，首列明确区分短线交易（标明右侧/左侧属性）和长期建仓（标明左侧/右侧属性）。须结合 prices 中的均线位置、趋势阶段、关键支撑阻力及量能解释为何短线与长线分别采用右侧或左侧策略；短线写量价确认与止损，长期按可复核估值区间、基本面兑现与技术企稳决定是否分批买入（估值与现价差距过大时须结合模型局限与关键业绩节点审慎设定，不机械写极端脱离市场的买点），另列恶化时退出条件。每格不超过${STRATEGY_MAX_CELL_CHARS}字。缺证据写观望及补证条件，不假定用户持仓。`,
   },
   {
     key: "step.review.abstract",
@@ -480,11 +510,21 @@ export function methodOptions(
   const profile = data.profile as Partial<ProfileSnapshot>;
   const financials = data.financials as FinancialSnapshot;
   const prices = (data.prices ?? {}) as Partial<MarketPrices>;
+  const consensus = (data.consensus ?? {}) as Partial<ConsensusSnapshot>;
   const peers = (data.peers ?? {}) as Partial<PeersSnapshot>;
   const options = hooks.relativeInputs(profile, financials, prices, peers);
+  const fwdOptions = hooks.forwardRelativeInputs(profile, financials, prices, consensus, peers);
   const plan = data.plan as { comparables?: Record<string, string> } | undefined;
   const hasComparables = Boolean(plan?.comparables && Object.keys(plan.comparables).length > 0);
-  const keys = hasComparables ? Object.keys(options) : [];
+  const keys: string[] = [];
+  for (const key of Object.keys(fwdOptions)) {
+    if (!keys.includes(key)) keys.push(key);
+  }
+  if (hasComparables) {
+    for (const key of Object.keys(options)) {
+      if (!keys.includes(key)) keys.push(key);
+    }
+  }
   const model = cashFlowModel(data, hooks);
   if (model === "dcf" || model === "cycle") {
     keys.push(model);
@@ -537,7 +577,12 @@ export function buildInstructions(
   let role = `你是${state.role}。最终职责：${JSON.stringify(fields)}。\n${p["rules.shared"]}`;
   if (method && step === "quality") {
     role += p[`method.${method}`] ?? METHODS[method] ?? "";
-    if (method !== "dcf" && method !== "cycle") {
+    if (
+      method !== "dcf" &&
+      method !== "cycle" &&
+      method !== "forward_pe" &&
+      method !== "forward_ev_sales"
+    ) {
       role += "不套用一般企业 DCF，不给折现参数或无依据的目标价。";
     }
   }

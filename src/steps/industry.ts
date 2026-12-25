@@ -12,8 +12,8 @@ const PERCENT_RE = /^[+-]?\d{1,4}(?:\.\d+)?%$/;
 export const METHOD_RATIONALE_SPEC: ProseFieldSpec = {
   kind: "prose",
   name: "method_rationale",
-  description: "选法依据",
-  maxChars: 200,
+  description: "估值方法选择与论证依据（综合券商方法评估与同业行业惯例）",
+  maxChars: 600,
 };
 
 export const INDUSTRY_FIELDS: Readonly<Record<string, FieldSpec>> = {
@@ -27,7 +27,7 @@ export const INDUSTRY_FIELDS: Readonly<Record<string, FieldSpec>> = {
     kind: "prose",
     name: "competition",
     description:
-      "解释客户为何选择或替代这家公司、核心竞争壁垒、同业估值差异及口径局限（估值选法理由单列于 method_rationale，勿混入本段）",
+      "解释客户为何选择或替代这家公司、核心竞争壁垒、同业估值差异及口径局限（估值选法理由单列于 method_rationale 与 method_benchmark，勿混入本段）",
     maxChars: 450,
   },
   comparison: {
@@ -52,6 +52,18 @@ export const INDUSTRY_FIELDS: Readonly<Record<string, FieldSpec>> = {
     minRows: 0,
     maxRows: 8,
   },
+  method_benchmark: {
+    kind: "table",
+    name: "method_benchmark",
+    columns: [
+      "参考维度/机构",
+      "采用方法与指标口径",
+      "适用前提与合理性评估",
+      "对本标的的借鉴或取舍",
+    ],
+    minRows: 0,
+    maxRows: 8,
+  },
   findings: {
     kind: "table",
     name: "findings",
@@ -63,7 +75,10 @@ export const INDUSTRY_FIELDS: Readonly<Record<string, FieldSpec>> = {
 
 export const industryStep: StepSlice = {
   key: "industry",
-  focus: ["核查上下游供需变化", "核查核心对手同期可比经营或产品数据"],
+  focus: [
+    "核查上下游供需变化与核心对手同期可比经营数据",
+    "检索多家券商对本标的的估值方法与同业行业常用估值范式",
+  ],
   fields: INDUSTRY_FIELDS,
 
   buildSchema(fieldKeys, options) {
@@ -90,11 +105,20 @@ export const industryStep: StepSlice = {
       out +=
         "balance 仅列同一口径、同一期间的行业供给和需求增速，存储业区分普通DRAM与HBM位元。第二三列仅填带%数字，第四列写实际或预测、范围与网页引用；尽量覆盖至少两个可比期间以呈现变化趋势；不能匹配返回[]，并在industry解释。";
     }
+    if ("method_benchmark" in fields) {
+      out +=
+        "method_benchmark 用于系统论证估值方法选择，须包含两类行（缺券商原文时说明缺口但不得留空行业同业行）：" +
+        "(1) 各署名券商/研究机构行（尽量覆盖3至6家，如摩根士丹利、摩根大通、美银、高盛、Bernstein、花旗等），写明其采用的估值方法（远期PE、远期EV/Sales、EV/EBITDA、PB、SOTP或DCF）、指标年份与倍数，并独立评判其合理性与潜在偏差（如是否透支远期复苏或忽略资本开支）；" +
+        "(2) 同业及行业常用方法行（结合 [peers] 与行业惯例），说明同类型公司在当前生命周期与资本强度下最常用的估值方法及适用边界。每行必须附带有效引用。";
+    }
     if ("competition" in fields) {
       out +=
-        `有 method_options 时另给顶层 method（从中选一个键决定后续财务研究）与顶层 method_rationale（非空字符串，限${METHOD_RATIONALE_SPEC.maxChars}字，专门阐述估值方法选择依据，勿混入 competition 竞争正文）。` +
-        "在 method_rationale 中引用 [industry:编号]，说明机构原文、日期和口径，结合盈利质量、资本结构和周期位置判断为何适用，说明与替代方法的取舍。没有直接证据时标明缺口，引用经营事实说明自主判断。" +
-        "程序只支持列出的引擎。倍数法取可比样本滚动正倍数中位数及本公司同期基数，市净率用期末权益，不能照搬机构前瞻倍数。没有合适方法选 none。";
+        `有 method_options 时另给顶层 method（从中选一个键决定后续财务估值引擎）与顶层 method_rationale（非空字符串，限${METHOD_RATIONALE_SPEC.maxChars}字，专门充分论证估值方法选择依据，勿混入 competition 竞争正文）。` +
+        "在 method_rationale 中必须引用 [industry:编号] 并从三个层面完成闭环论证：" +
+        "(1) 券商方法对比与合理性筛选：归纳主流券商采用的方法与口径，指出哪些合理可采纳、哪些因过于激进/保守或不透明需剔除；" +
+        "(2) 同业/行业常用方法对照：结合同业估值特征（[peers]）和行业属性说明该类企业的通用估值范式；" +
+        "(3) 本公司财务特征与最终取舍：对照盈利阶段、滚动EBIT/净利润正负、资本开支周期、现金流稳定性及共识覆盖度（[consensus]），清晰解释为何选定 method 并逐一说明为何不选其他备选方法。" +
+        "特别原则：若企业处于转型扭亏、重资本扩张或盈利剧烈波动期（如滚动净利润/EBIT为负或CapEx剧烈偏离稳态），机械套用历史基期五年DCF易导致估值与市场定价严重脱节；此时应优先评估 forward_pe（远期市盈率）、forward_ev_sales（远期EV/销售额）或同业相对倍数，仅在自由现金流可预测且能合理设定正常化路径时才选用 dcf 或 cycle。程序只支持 method_options 中列出的引擎，均不适用才选 none。";
     }
     return out;
   },

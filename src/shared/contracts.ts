@@ -147,6 +147,8 @@ export const FinancialRowSchema = z.object({
   shares: finiteNumber().nullable().optional(),
   delta_nwc: finiteNumber().nullable().optional(),
   common_equity: finiteNumber().nullable().optional(),
+  minority_interest: finiteNumber().nullable().optional(),
+  operating_income: finiteNumber().nullable().optional(),
   inventory: finiteNumber().nullable().optional(),
   gross_profit: finiteNumber().nullable().optional(),
   eps: finiteNumber().nullable().optional(),
@@ -205,9 +207,11 @@ export type ProfileSnapshot = z.infer<typeof ProfileSnapshotSchema>;
 export const PeerMultiplesSchema = z.object({
   date: z.string(),
   pe: finiteNumber().positive().optional(),
+  forward_pe: finiteNumber().positive().optional(),
   pb: finiteNumber().positive().optional(),
   ev_ebitda: finiteNumber().positive().optional(),
   ev_sales: finiteNumber().positive().optional(),
+  forward_ev_sales: finiteNumber().positive().optional(),
 });
 export type PeerMultiples = z.infer<typeof PeerMultiplesSchema>;
 
@@ -318,9 +322,11 @@ export const ValuationMethodSchema = z.enum([
   "dcf",
   "cycle",
   "pe",
+  "forward_pe",
   "pb",
   "ev_ebitda",
   "ev_sales",
+  "forward_ev_sales",
   "none",
 ]);
 export type ValuationMethodType = z.infer<typeof ValuationMethodSchema>;
@@ -365,9 +371,12 @@ export const DCFInputsSchema = z
     nwc_pct_revenue: finiteNumber().min(-0.2).max(0.5),
     tax_rate: finiteNumber(),
     net_debt: finiteNumber(),
+    minority_interest: finiteNumber().min(0).max(1e10).nullable().optional(),
     shares_outstanding: finiteNumber(),
     target_ebitda_margin: finiteNumber().min(0.05).max(0.95).nullable().optional(),
     target_capex_pct: finiteNumber().min(0).max(0.6).nullable().optional(),
+    target_da_pct: finiteNumber().min(0).max(0.5).nullable().optional(),
+    target_nwc_pct: finiteNumber().min(-0.1).max(0.2).nullable().optional(),
   })
   .superRefine((v, ctx) => {
     if (
@@ -393,9 +402,44 @@ export const DCFAssumptionsSchema = z.object({
   growth: finiteNumber().min(BOUNDS.growth[0]).max(BOUNDS.growth[1]),
   target_ebitda_margin: finiteNumber().min(0.05).max(0.95).nullable().optional(),
   target_capex_pct: finiteNumber().min(0).max(0.6).nullable().optional(),
+  target_da_pct: finiteNumber().min(0).max(0.5).nullable().optional(),
+  target_nwc_pct: finiteNumber().min(-0.1).max(0.2).nullable().optional(),
   filings: z.array(FilingSchema).max(3).default([]),
 });
 export type DCFAssumptions = z.infer<typeof DCFAssumptionsSchema>;
+
+export const ForwardMultipleAssumptionsSchema = z
+  .strictObject({
+    metric_year: z.number().int().min(2020).max(2040),
+    forward_metric: finiteNumber().gt(0),
+    multiple: finiteNumber().gt(0).max(200),
+    bear_multiple: finiteNumber().gt(0).max(200),
+    bull_multiple: finiteNumber().gt(0).max(200),
+    bear_metric: finiteNumber().gt(0).nullable().optional(),
+    bull_metric: finiteNumber().gt(0).nullable().optional(),
+    discount_years: finiteNumber().min(0).max(5).nullable().optional(),
+    discount_rate: finiteNumber().min(0.05).max(0.25).nullable().optional(),
+    basis: z.string().min(1).max(600),
+  })
+  .superRefine((v, ctx) => {
+    if (!(v.bear_multiple < v.multiple && v.multiple < v.bull_multiple)) {
+      ctx.addIssue({
+        code: "custom",
+        message: "远期倍数须满足 悲观倍数 < 基准倍数 < 乐观倍数",
+      });
+    }
+    if (
+      v.bear_metric != null &&
+      v.bull_metric != null &&
+      !(v.bear_metric <= v.forward_metric && v.forward_metric <= v.bull_metric)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message: "远期盈利/收入情景须满足 悲观 <= 基准 <= 乐观",
+      });
+    }
+  });
+export type ForwardMultipleAssumptions = z.infer<typeof ForwardMultipleAssumptionsSchema>;
 
 export const CycleProductSchema = z.strictObject({
   name: z.string().min(1).max(40),
@@ -521,6 +565,9 @@ export const ValuationMetricsSchema = z.object({
   target_12m: finiteNumber().nullable().optional(),
   buy_limit: finiteNumber().nullable().optional(),
   peer_multiple: finiteNumber().nullable().optional(),
+  target_multiple: finiteNumber().nullable().optional(),
+  forward_metric: finiteNumber().nullable().optional(),
+  metric_year: z.number().int().nullable().optional(),
   book_per_share: finiteNumber().nullable().optional(),
   pb_ratio: finiteNumber().nullable().optional(),
   cash_runway_months: finiteNumber().nullable().optional(),

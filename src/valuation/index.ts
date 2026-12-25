@@ -38,12 +38,21 @@ export {
   METHOD_NAMES,
 } from "./format.js";
 export {
+  computeForwardMultiple,
   computeRelative,
+  type ForwardInputEntry,
+  type ForwardMethodKey,
+  type ForwardMultipleComputation,
+  type ForwardMultipleRunOutcome,
+  type ForwardScenarioPoint,
+  forwardRelativeInputs,
+  presentForwardMultiple,
   presentRelative,
   type RelativeComputation,
   type RelativeInputEntry,
   type RelativeMethodKey,
   type RelativeRunOutcome,
   relativeInputs,
+  runForwardMultiple,
   runRelative,
 } from "./relative.js";

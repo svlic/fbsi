@@ -4,11 +4,16 @@
 
 import { z } from "zod";
 import {
+  type ConsensusSnapshot,
   CycleAssumptionsSchema,
   DCFAssumptionsSchema,
   type Filing,
   type FinancialRow,
   type FinancialSnapshot,
+  ForwardMultipleAssumptionsSchema,
+  type MarketPrices,
+  type PeersSnapshot,
+  type ProfileSnapshot,
 } from "../shared/contracts.js";
 import { FINDINGS_COLUMNS } from "./business.js";
 import type { FieldSpec, ProseFieldSpec, StepSlice, StepValidationHelpers } from "./registry.js";
@@ -20,12 +25,19 @@ const BASIS_SPEC: ProseFieldSpec = {
   maxChars: Number.POSITIVE_INFINITY,
 };
 
+const FORWARD_BASIS_SPEC: ProseFieldSpec = {
+  kind: "prose",
+  name: "basis",
+  description: "远期倍数定价依据",
+  maxChars: 600,
+};
+
 export const QUALITY_FIELDS: Readonly<Record<string, FieldSpec>> = {
   quality: {
     kind: "prose",
     name: "quality",
     description:
-      "从最新季报或中报量化利润到现金的差额，区分一次性、营运资本与持续投入，评估融资、摊薄和表外风险",
+      "从最新季报或中报量化利润到现金的差额，区分一次性、营运资本与持续投入，评估融资、摊薄和表外风险（核实短期投资与少数股东权益）",
     maxChars: 450,
   },
   drivers: {
@@ -52,7 +64,8 @@ export const QUALITY_FIELDS: Readonly<Record<string, FieldSpec>> = {
   forecast: {
     kind: "prose",
     name: "forecast",
-    description: "结合选定方法，用指引和经营数据解释假设，给出上下行情景的经营条件及失效依据",
+    description:
+      "结合选定方法，用指引、同业倍数与券商基准解释核心参数与情景条件，校验推算估值与现价及共识的合理性，给出失效依据",
     maxChars: 450,
   },
 };
@@ -135,6 +148,8 @@ export const qualityStep: StepSlice = {
         shape.assumptions = DCFAssumptionsSchema.nullable();
       } else if (planned === "cycle") {
         shape.assumptions = CycleAssumptionsSchema.nullable();
+      } else if (planned === "forward_pe" || planned === "forward_ev_sales") {
+        shape.assumptions = ForwardMultipleAssumptionsSchema.nullable();
       }
     }
     return z.strictObject(shape);
@@ -157,11 +172,25 @@ export const qualityStep: StepSlice = {
     if ("forecast" in fields) {
       out +=
         "核验 valuation_method 与业务证据是否吻合，在 forecast 说明适用依据与失效条件。若证据推翻选法，返回顶层 method 为 none 并说明原因，不改套其他模型。";
-      if (method === "dcf") {
+      if (method === "forward_pe" || method === "forward_ev_sales") {
+        const isPe = method === "forward_pe";
+        out +=
+          `仅当 method 为 ${method} 时另给 assumptions 对象：` +
+          `metric_year(目标前瞻财年整数，如 2027，优先对齐 consensus.estimates 与券商主流预测年份)、` +
+          `forward_metric(基准${isPe ? "远期每股盈利 EPS（财报币种/股）" : "远期收入（百万财报币种）"}，参考 consensus 与最新指引独立校验)、` +
+          `multiple(基准目标${isPe ? "远期市盈率" : "远期 EV/销售额"}倍数，须参考同业 peers 远期倍数及 industry.method_benchmark 中的合理券商倍数，结合盈利增速/利润率/资本强度给出合理溢折价)、` +
+          `bear_multiple 与 bull_multiple(悲观/乐观目标倍数，严格满足 bear_multiple < multiple < bull_multiple)、` +
+          `可选 bear_metric 与 bull_metric(悲观/乐观${isPe ? "EPS" : "收入"}，满足 bear_metric <= forward_metric <= bull_metric)、` +
+          `可选 discount_years(若锚定 2 年及以上远期如 2028/2030，填需折回现值的年数 0~5，否则 0 或 null)、` +
+          `可选 discount_rate(折现率 0.05~0.25，默认 0.10)、` +
+          `basis(≤600字，引用 [quality:n]/[industry:n]/[peers]/[consensus]，清晰说明前瞻指标与目标倍数如何参照券商方法与同业倍数确定，以及为何该估值与现价一致或存在分歧)。`;
+      } else if (method === "dcf") {
         out +=
           "仅当 method 为 dcf 时另给 assumptions 对象，必填小数比例 growth(年收入增速 -0.3~0.5), wacc(0.07~0.25), terminal_growth(0~0.04), tax_rate(0~0.5)。" +
-          "若企业基期或最新滚动四季(TTM)处于异常高资本开支扩张期（如 CapEx/收入 >30% 或高于 EBITDA 利润率）或利润率明显偏离稳态，必须提供可选归一化目标：target_capex_pct(第5年正常化资本开支/收入，0~0.6) 与 target_ebitda_margin(第5年正常化 EBITDA 利润率，0.05~0.95)，程序将从基期按年线性过渡至第5年，并在 forecast 中说明依据，避免把峰值资本开支机械外推五年导致失真。" +
-          "若 financials.quarters 中年报后的最新单季仅有收入而缺现金流/资产负债字段，可提供可选 filings 数组从公司同一份 10-Q/季报原表补齐：每项含 year(照抄季度日期)、source(季报网页引用如 [quality:2])、单季 revenue、gross_profit、ebit、da、capex(正支出)、delta_nwc(增加为正)、期末 cash、debt、shares(百万普通股)，使 DCF 锚定最新季度 TTM；无法核实完整原表则省略 filings。仅是分析假设。";
+          "若企业基期或最新滚动四季(TTM)处于高资本开支扩张期（如 CapEx/收入 >25% 或高于 EBITDA 率）、利润率偏离稳态、折旧摊销率处于周期高位或单年 ΔNWC 剧烈波动，必须按需提供正常化目标参数：" +
+          "target_ebitda_margin(第5年正常化 EBITDA 率 0.05~0.95)、target_capex_pct(第5年正常化 CapEx/收入 0~0.6)、target_da_pct(第5年正常化折旧摊销率 0~0.5)、target_nwc_pct(第5年正常化 ΔNWC/收入 -0.1~0.2)，程序将从基期线性过渡至第5年。" +
+          "务必结合现价、市场一致预期与 industry.method_benchmark 校验所设参数是否因基期陈旧、未正常化折旧/营运资本或忽略现金/短期投资而导致估值与市场价严重背离，并在 forecast 中说明依据。" +
+          "若 financials.quarters 中年报后的最新单季仅有收入而缺现金流/资产负债字段，可提供可选 filings 数组从公司同一份 10-Q/季报原表补齐：每项含 year(照抄季度日期)、source(季报网页引用如 [quality:2])、单季 revenue、gross_profit、ebit、da、capex(正支出)、delta_nwc(增加为正)、期末 cash(含短期投资)、debt、shares(百万普通股)，使 DCF 锚定最新季度 TTM；无法核实完整原表则省略 filings。仅是分析假设。";
       } else if (method === "cycle") {
         out += `仅当 method 为 cycle 时另给 assumptions 对象：wacc(0.07~0.25), terminal_growth(0~0.04), tax_rate(0~0.5), cycle。仅用财报币种百万金额、小数比例、纯数字。cycle 为以下对象，[]表示基年之后连续五个财年的五个数：
 products 为产品对象数组，含 name、share(基年收入份额，互斥合计1)、volume[](销量同比)、asp[](浮动售价同比)、locked[](沿用上年价格的销量占比，锁量不算)、cost[](单位现金成本同比)。存储分普通DRAM、HBM、NAND等；无拆分依据则合并并说明。
@@ -193,7 +222,36 @@ outlook 含 base、bear、bull、dividend(每股年现金股息，未知按0并�
     }
 
     let assumptions: Record<string, unknown> | null = null;
-    if (selected === "dcf") {
+    if (selected === "forward_pe" || selected === "forward_ev_sales") {
+      const parsedRes = ForwardMultipleAssumptionsSchema.safeParse(rawValues.assumptions);
+      if (!parsedRes.success) {
+        throw helpers.outputError(formatZodIssues(parsedRes.error), undefined, true);
+      }
+      const parsed = parsedRes.data;
+      assumptions = stripUnsetKeys(rawValues.assumptions, parsed as Record<string, unknown>);
+      assumptions.basis = helpers.validateProse("basis", FORWARD_BASIS_SPEC, parsed.basis, allowed);
+
+      const fwdInputs = helpers.valuation.forwardRelativeInputs(
+        (ctx.data.profile ?? {}) as Partial<ProfileSnapshot>,
+        ctx.data.financials as FinancialSnapshot,
+        (ctx.data.prices ?? {}) as Partial<MarketPrices>,
+        (ctx.data.consensus ?? {}) as Partial<ConsensusSnapshot>,
+        (ctx.data.peers ?? {}) as Partial<PeersSnapshot>,
+      );
+      const priceVal =
+        typeof (ctx.data.prices as { price?: unknown } | undefined)?.price === "number"
+          ? (ctx.data.prices as { price: number }).price
+          : null;
+      const check = helpers.valuation.computeForwardMultiple(
+        selected,
+        fwdInputs,
+        assumptions,
+        priceVal,
+      );
+      if (!check.ok) {
+        throw helpers.outputError(check.warning);
+      }
+    } else if (selected === "dcf") {
       const parsedRes = DCFAssumptionsSchema.safeParse(rawValues.assumptions);
       if (!parsedRes.success) {
         throw helpers.outputError(formatZodIssues(parsedRes.error), undefined, true);

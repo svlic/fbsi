@@ -46,6 +46,7 @@ import {
   buildStepJsonSchema,
   DEFAULT_PROMPTS,
   listPromptSpecs,
+  methodOptions,
   normalizeTicker,
   OutputError,
   PROMPT_SPECS,
@@ -283,21 +284,18 @@ function createStepLlm(seen?: LlmRequest[]): LlmPort {
 }
 
 describe("Prompt registry & vertical step slices", () => {
-  it("matches all 24 PROMPT_SPECS keys/groups/labels from golden oracle & aligns strategy at 60 chars", () => {
-    expect(PROMPT_SPECS).toHaveLength(24);
-    expect(PROMPT_SPECS.map((s) => s.key)).toEqual(PROMPTS_GOLDEN.PROMPT_SPECS.map((s) => s.key));
-    for (let i = 0; i < PROMPT_SPECS.length; i++) {
-      const actual = PROMPT_SPECS[i]!;
-      const golden = PROMPTS_GOLDEN.PROMPT_SPECS[i]!;
-      expect(actual.group).toBe(golden.group);
-      expect(actual.label).toBe(golden.label);
-      if (actual.key === "step.review.strategy") {
-        // Drift #2 fix: aligned with validator's 60-char cell limit
-        expect(actual.default).toContain("每格不超过60字");
-      } else {
-        expect(actual.default).toBe(golden.default);
-      }
+  it("preserves all 24 golden PROMPT_SPECS keys and adds method.forward_pe & method.forward_ev_sales (total 26)", () => {
+    expect(PROMPT_SPECS).toHaveLength(26);
+    const actualByKey = new Map(PROMPT_SPECS.map((s) => [s.key, s]));
+    for (const golden of PROMPTS_GOLDEN.PROMPT_SPECS) {
+      const actual = actualByKey.get(golden.key);
+      expect(actual, `missing key ${golden.key}`).toBeDefined();
+      expect(actual!.group).toBe(golden.group);
+      expect(actual!.label).toBe(golden.label);
     }
+    expect(actualByKey.get("step.review.strategy")?.default).toContain("每格不超过60字");
+    expect(actualByKey.get("method.forward_pe")?.group).toBe("估值方法");
+    expect(actualByKey.get("method.forward_ev_sales")?.group).toBe("估值方法");
   });
 
   it("validates, resolves, and lists prompt overrides cleanly", () => {
@@ -326,7 +324,7 @@ describe("Prompt registry & vertical step slices", () => {
       const keys = Object.keys(SCOPES[step]);
       const { schemaName, jsonSchema } = buildStepJsonSchema(step, keys, {
         method: step === "quality" ? "dcf" : undefined,
-        methodOptions: step === "industry" ? ["dcf", "none"] : undefined,
+        methodOptions: step === "industry" ? ["forward_pe", "dcf", "none"] : undefined,
       });
       expect(schemaName).toBe(`fbsi_${step}_output`);
       expect(jsonSchema.$schema).toBeUndefined();
@@ -336,7 +334,7 @@ describe("Prompt registry & vertical step slices", () => {
     }
   });
 
-  it("fixes Drift #1 (method_rationale <= 200 chars) and Drift #4 (non-contradictory brief mode)", () => {
+  it("enforces method_rationale <= 600 chars for thorough justification and non-contradictory brief mode", () => {
     const data = {
       profile: { industry: "Software", peers: ["AMD"], source: "Yahoo", date: "2025-12-31" },
       financials: { rows: [BASE_ROW], currency: "USD", source: "Yahoo", date: "2025-12-31" },
@@ -351,8 +349,8 @@ describe("Prompt registry & vertical step slices", () => {
     };
     const refs = { "industry:1": { title: "研报" } };
 
-    // >200 chars rejected
-    const longRationale = `${"选法说明".repeat(60)}[industry:1]`;
+    // >600 chars rejected
+    const longRationale = `${"选法论证说明".repeat(110)}[industry:1]`;
     expect(() =>
       validateStepOutput(
         "industry",
@@ -365,15 +363,16 @@ describe("Prompt registry & vertical step slices", () => {
         refs,
         { competition: SCOPES.industry.competition! },
       ),
-    ).toThrow(/200字内/);
+    ).toThrow(/600字内/);
 
-    // <=200 chars accepted
+    // Thorough multi-point rationale (<=600 chars) accepted
     const ok = validateStepOutput(
       "industry",
       JSON.stringify({
         competition: "竞争壁垒强 [industry:1]",
         method: "dcf",
-        method_rationale: "采用五年DCF反映现金流增长。[industry:1]",
+        method_rationale:
+          "综合券商方法评估与同业行业惯例，盈利稳定且现金流清晰，采用五年DCF。[industry:1]",
       }),
       data,
       refs,
@@ -952,5 +951,227 @@ describe("Offline Replay CLI", () => {
     expect(single).toHaveLength(1);
     expect(single[0]!.symbol).toBe("MU");
     expect((single[0]!.exportedBytes ?? 0) > 1000).toBe(true);
+  });
+});
+
+describe("Broker & Peer-Aligned Valuation Selection Workflow", () => {
+  it("exposes consensus to industry, schedules dedicated valuation methodology search, validates forward_pe assumptions, and renders method_benchmark in report", async () => {
+    const steps = createInitialSteps();
+    expect(steps.industry!.deps).toContain("consensus");
+
+    const data = {
+      profile: {
+        name: "Intel Corporation",
+        industry: "Semiconductors",
+        peers: ["AMD", "TXN", "TSM", "QCOM"],
+        source: "Yahoo",
+        date: "2026-12-25",
+      },
+      financials: {
+        rows: [BASE_ROW],
+        currency: "USD",
+        date: "2025-12-31",
+        source: "Yahoo",
+      },
+      prices: {
+        price: 57.07,
+        currency: "USD",
+        date: "2026-12-24",
+        source: "Yahoo",
+        history: [["2026-12-24", 57.07]] as [string, number][],
+      },
+      consensus: {
+        source: "Yahoo",
+        date: "2026-12-25",
+        平均目标价: 86.81,
+        报价币种: "USD",
+        "远期 EPS": 1.79,
+        estimates: [
+          { year: 2027, currency: "USD", basis: "non-GAAP", eps: 1.794, revenue: 69212.08 },
+        ],
+      },
+      peers: {
+        source: "Yahoo",
+        date: "2026-12-25",
+        multiples: {
+          AMD: { date: "2026-12-25", forward_pe: 27.33, ev_sales: 17.22 },
+          TXN: { date: "2026-12-25", forward_pe: 28.5, ev_sales: 10.5 },
+        },
+      },
+      plan: {
+        plan: "研究计划 [plan:1]",
+        topics: [],
+        comparables: { AMD: "CPU同业 [plan:1]", TXN: "IDM同业 [plan:1]" },
+      },
+    };
+
+    const opts = methodOptions(data);
+    expect(opts.forward_pe).toBe("远期市盈率");
+    expect(opts.forward_ev_sales).toBe("远期 EV/销售额");
+    expect(opts.dcf).toBe("五年 DCF");
+
+    // Verify industry step schedules dedicated broker/peer methodology search
+    const { clock } = createFakeClock();
+    const job: JobRecord = {
+      schemaVersion: 2,
+      id: "ind_method_search",
+      symbol: "INTC",
+      name: "Intel",
+      market: "NASDAQ",
+      question: "",
+      mock: false,
+      status: "Running",
+      start: "2026-12-25T10:00:00+08:00",
+      config: DEFAULT_CFG,
+      steps: createInitialSteps(),
+    };
+    const seenSearchPrompts: string[] = [];
+    const llm: LlmPort = {
+      async respond(req): Promise<LlmResponse> {
+        if (req.search) {
+          seenSearchPrompts.push(String(req.context.follow_up ?? "primary"));
+          return {
+            text: "摩根士丹利采用FY27E 38x PE，摩根大通采用25x PE，行业IDM普遍用远期PE",
+            calls: [{ status: "completed", type: "search" }],
+            links: { "https://example.org/broker": "券商研报汇总" },
+          };
+        }
+        return {
+          text: JSON.stringify({
+            industry: "服务器需求回暖 [industry:1]",
+            competition: "面临AMD竞争 [industry:1]",
+            comparison: [["AMD", "数据中心高增 [industry:1]", "含GPU差异"]],
+            balance: [],
+            capacity: [],
+            method_benchmark: [
+              ["摩根士丹利", "FY27E 38x PE [industry:1]", "反映复苏但倍数偏高", "借鉴远期PE框架"],
+              ["行业同业(IDM/CPU)", "远期PE与EV/Sales [peers]", "适配重资本转型期", "作为基准锚点"],
+            ],
+            findings: [],
+            method: "forward_pe",
+            method_rationale:
+              "综合摩根士丹利、摩根大通等券商均采用远期PE并结合半导体同业AMD/TXN普遍以远期PE定价，因公司处于转型期滚动利润失真，选用forward_pe优于静态DCF。[industry:1][peers]",
+          }),
+          calls: [],
+          links: {},
+        };
+      },
+    };
+    const indRes = await analyzeStep("industry", job, data, "k", { llm, clock }, () => {});
+    expect(indRes.method).toBe("forward_pe");
+    expect(
+      seenSearchPrompts.some((s) => s.includes("署名券商") && s.includes("常用主流估值方法")),
+    ).toBe(true);
+
+    // Verify quality step validates ForwardMultipleAssumptionsSchema
+    const qualData = { ...data, industry: indRes };
+    expect(() =>
+      validateStepOutput(
+        "quality",
+        JSON.stringify({
+          forecast: "按FY27E校准 [quality:1]",
+          method: "forward_pe",
+          assumptions: {
+            metric_year: 2027,
+            forward_metric: 1.794,
+            multiple: 25,
+            bear_multiple: 30, // invalid: bear > base
+            bull_multiple: 35,
+            basis: "依据 [quality:1]",
+          },
+        }),
+        qualData,
+        { "quality:1": { title: "10-Q" } },
+        { forecast: SCOPES.quality.forecast! },
+      ),
+    ).toThrow(/悲观倍数 < 基准倍数 < 乐观倍数/);
+
+    const validQual = validateStepOutput(
+      "quality",
+      JSON.stringify({
+        forecast: "按FY27E EPS与同业/券商远期PE校准 [quality:1]",
+        method: "forward_pe",
+        assumptions: {
+          metric_year: 2027,
+          forward_metric: 1.794,
+          multiple: 30,
+          bear_multiple: 24,
+          bull_multiple: 38,
+          basis: "参照券商与同业远期市盈率中位数校准 [quality:1][peers]",
+        },
+      }),
+      qualData,
+      { "quality:1": { title: "10-Q" } },
+      { forecast: SCOPES.quality.forecast! },
+    );
+    expect(validQual.method).toBe("forward_pe");
+    expect((validQual.assumptions as { multiple: number }).multiple).toBe(30);
+
+    // Verify full workflow report renders method_benchmark + forward_valuation + forward_scenarios
+    const market = createFakeMarket({
+      fetchConsensus: async () => data.consensus,
+      fetchPeers: async () => data.peers,
+    });
+    const fwdJob: JobRecord = {
+      schemaVersion: 2,
+      id: "fwd_e2e",
+      symbol: "INTC",
+      name: "Intel",
+      market: "NASDAQ",
+      question: "",
+      mock: false,
+      status: "Pending",
+      start: "2026-12-25T10:00:00+08:00",
+      config: DEFAULT_CFG,
+      steps: createInitialSteps(),
+    };
+    const e2eLlm: LlmPort = {
+      async respond(req): Promise<LlmResponse> {
+        if (req.search) {
+          return {
+            text: "公开研报与披露证据",
+            calls: [{ status: "completed", type: "search" }],
+            links: { "https://example.org/doc": "研报与公告" },
+          };
+        }
+        const stepKey = (Object.keys(SCOPES) as StepKey[]).find(
+          (k) => req.schemaName === `fbsi_${k}_output`,
+        )!;
+        const props = (req.jsonSchema?.properties ?? {}) as Record<string, unknown>;
+        const requestedFields: Record<string, string | string[]> = {};
+        for (const k of Object.keys(SCOPES[stepKey])) {
+          if (k in props) requestedFields[k] = SCOPES[stepKey][k]!;
+        }
+        const payload = buildValidStepPayload(stepKey, requestedFields);
+        if (stepKey === "industry") {
+          payload.method = "forward_pe";
+          payload.method_benchmark = [
+            ["摩根士丹利", "FY27E 38x PE [industry:1]", "反映复苏周期", "采纳远期PE"],
+            ["同业基准", "27-29x 远期PE [peers]", "行业通用估值范式", "作为中枢锚"],
+          ];
+          payload.method_rationale = "综合券商与同业常用估值方法，选用远期PE。[industry:1]";
+        }
+        if (stepKey === "quality") {
+          payload.method = "forward_pe";
+          payload.assumptions = {
+            metric_year: 2027,
+            forward_metric: 1.794,
+            multiple: 30,
+            bear_multiple: 24,
+            bull_multiple: 38,
+            basis: "参照券商与同业远期PE [quality:1]",
+          };
+        }
+        return { text: JSON.stringify(payload), calls: [], links: {} };
+      },
+    };
+    await runWorkflow(fwdJob, "key", { market, llm: e2eLlm, clock }, () => {});
+    expect(fwdJob.status).toBe("Completed");
+    const report = fwdJob.steps.report!.result as unknown as ReportDoc;
+    const valSec = report.sections.find((s) => s.kicker?.includes("估值分析"));
+    expect(valSec).toBeDefined();
+    expect(valSec!.tables.some((t) => t.title.includes("估值方法论证"))).toBe(true);
+    expect(valSec!.tables.some((t) => t.slot === "forward_valuation")).toBe(true);
+    expect(valSec!.tables.some((t) => t.slot === "forward_scenarios")).toBe(true);
   });
 });

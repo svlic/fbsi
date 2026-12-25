@@ -694,10 +694,17 @@ function classifyValuationTable(
 ): "trailing_pe" | "core" | "relative" | "scenarios" | "workings" {
   if (table.slot) {
     if (table.slot === "trailing_pe") return "trailing_pe";
-    if (table.slot === "dcf_forecast" || table.slot === "dcf_bridge") return "core";
+    if (
+      table.slot === "dcf_forecast" ||
+      table.slot === "dcf_bridge" ||
+      table.slot === "forward_valuation"
+    ) {
+      return "core";
+    }
     if (table.slot === "relative_valuation") return "relative";
     if (
       table.slot === "dcf_scenarios" ||
+      table.slot === "forward_scenarios" ||
       table.slot === "current_multiples" ||
       table.slot === "dcf_sensitivity"
     ) {
@@ -706,10 +713,17 @@ function classifyValuationTable(
     return "workings";
   }
   if (table.title.startsWith("滚动盈利")) return "trailing_pe";
-  if (table.title.startsWith("自主预测") || table.title.startsWith("基准估值")) return "core";
+  if (
+    table.title.startsWith("自主预测") ||
+    table.title.startsWith("基准估值") ||
+    table.title.includes("估值桥")
+  ) {
+    return "core";
+  }
   if (table.title.startsWith("同业")) return "relative";
   if (
     table.title.startsWith("收入增速情景") ||
+    table.title.includes("情景分析") ||
     table.title.startsWith("现价倍数") ||
     table.title.startsWith("每股价值敏感性")
   ) {
@@ -955,6 +969,12 @@ export function composeReport(
   }
 
   const methodRationale = ind.method_rationale as string | undefined;
+  const methodBenchmark = buildExhibit(
+    d,
+    "industry",
+    "method_benchmark",
+    "估值方法论证：券商做法与行业同业对照",
+  );
   if (timed && cycle) {
     const [forecast, paths, drivers, bridge, grid, limits] = pickCycleTables(cycle);
     const actualsAndGuidance: TableBlock[] = [];
@@ -964,7 +984,7 @@ export function composeReport(
     add(
       leadSentence(q.forecast ?? "") || "从已披露业绩推算全年盈利",
       [methodRationale, q.forecast].filter(Boolean).join("\n"),
-      [...actualsAndGuidance, forecast],
+      [...methodBenchmark, ...actualsAndGuidance, forecast],
       "盈利预测",
     );
     if (cycle.bridge_chart) {
@@ -1001,7 +1021,7 @@ export function composeReport(
     add(
       "盈利预测与估值情景",
       [methodRationale, q.forecast, r.pricing].filter(Boolean).join("\n"),
-      [...(cycle?.tables ?? []), ...coreValuation, ...scenarios],
+      [...methodBenchmark, ...(cycle?.tables ?? []), ...coreValuation, ...scenarios],
       "估值分析",
     );
     if (cycle?.charts) {

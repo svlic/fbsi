@@ -44,7 +44,13 @@ import {
   ratio,
   toNumber,
 } from "./format.js";
-import { relativeInputs, runRelative } from "./relative.js";
+import {
+  type ForwardMethodKey,
+  forwardRelativeInputs,
+  relativeInputs,
+  runForwardMultiple,
+  runRelative,
+} from "./relative.js";
 
 // ---------------------------------------------------------------------------
 // Historical & Market-Multiple Table Presenters
@@ -192,19 +198,23 @@ export function calculate(
   const [reportedCurrency, statements] = extractStatements(financials);
   const currency = reportedCurrency ?? "币种未知";
 
-  const rows: NormalizedFinancialRow[] = statements.map((r) => ({
-    year: String(r.year || "—"),
-    revenue: toNumber(r.revenue),
-    net_income: toNumber(r.net_income),
-    ebit: toNumber(r.ebit),
-    da: toNumber(r.da),
-    capex: toNumber(r.capex),
-    ocf: toNumber(r.ocf),
-    cash: toNumber(r.cash),
-    debt: toNumber(r.debt),
-    shares: toNumber(r.shares),
-    delta_nwc: toNumber(r.delta_nwc),
-  }));
+  const rows: NormalizedFinancialRow[] = statements.map((r) => {
+    const minority = toNumber(r.minority_interest);
+    return {
+      year: String(r.year || "—"),
+      revenue: toNumber(r.revenue),
+      net_income: toNumber(r.net_income),
+      ebit: toNumber(r.ebit),
+      da: toNumber(r.da),
+      capex: toNumber(r.capex),
+      ocf: toNumber(r.ocf),
+      cash: toNumber(r.cash),
+      debt: toNumber(r.debt),
+      shares: toNumber(r.shares),
+      delta_nwc: toNumber(r.delta_nwc),
+      ...(minority !== null && minority > 0 ? { minority_interest: minority } : {}),
+    };
+  });
 
   if (rows.length === 0) {
     return {
@@ -343,6 +353,27 @@ export function calculate(
     if (selected === "none") {
       metrics.method = "none";
       summary.push("缺少适用且可复核的估值依据，暂不给出每股估值。");
+    } else if (selected === "forward_pe" || selected === "forward_ev_sales") {
+      metrics.method = selected;
+      const fwd = runForwardMultiple(
+        selected as ForwardMethodKey,
+        forwardRelativeInputs(profile, financials, safePrices, consensus ?? {}, peers ?? {}),
+        assumptions,
+        price,
+        currency,
+        tables,
+        summary,
+        notes,
+        warnings,
+      );
+      if (fwd) {
+        asOf = fwd.asOf;
+        metrics.fair_value = fwd.fairValue;
+        metrics.target_multiple = fwd.targetMultiple;
+        metrics.peer_multiple = fwd.peerMultiple;
+        metrics.forward_metric = fwd.forwardMetric;
+        metrics.metric_year = fwd.metricYear;
+      }
     } else if (
       selected !== undefined &&
       selected !== null &&
@@ -458,7 +489,11 @@ export function calculate(
       }
 
       const hasCapexNorm = toNumber(assumptions.target_capex_pct) !== null;
-      const [ttmRow, ttmNote] = ttmBase(row, qRows, quote, { allowHighCapex: hasCapexNorm });
+      const hasMarginNorm = toNumber(assumptions.target_ebitda_margin) !== null;
+      const [ttmRow, ttmNote] = ttmBase(row, qRows, quote, {
+        allowHighCapex: hasCapexNorm,
+        allowNegativeEbit: hasMarginNorm,
+      });
       if (ttmNote) {
         notes.push(`【估值基期】${ttmNote}`);
       }
@@ -572,6 +607,9 @@ export function valuationNumbersEqual(a: ValuationOutput, b: ValuationOutput, to
       "target_12m",
       "buy_limit",
       "peer_multiple",
+      "target_multiple",
+      "forward_metric",
+      "metric_year",
       "book_per_share",
       "pb_ratio",
       "cash_runway_months",

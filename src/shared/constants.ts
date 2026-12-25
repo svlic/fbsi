@@ -84,8 +84,10 @@ export const METHOD_NAMES = {
   cycle: "产品周期 DCF",
   none: "暂不估值",
   pe: "市盈率",
+  forward_pe: "远期市盈率",
   ev_ebitda: "EV/EBITDA",
   ev_sales: "EV/销售额",
+  forward_ev_sales: "远期 EV/销售额",
   pb: "市净率",
 } as const;
 
@@ -122,9 +124,20 @@ export const MEMORY_SYMBOLS = ["MU", "000660.KS", "005930.KS"] as const;
 export const DEFAULT_PEERS: Readonly<Record<string, readonly string[]>> = {
   NVDA: ["AMD", "AVGO"],
   AMD: ["NVDA", "INTC", "AVGO"],
+  INTC: ["AMD", "TXN", "TSM", "QCOM"],
+  AVGO: ["NVDA", "AMD", "QCOM"],
+  TSM: ["INTC", "UMC", "GFS"],
+  QCOM: ["AVGO", "AMD", "TXN"],
   MSFT: ["GOOGL", "AMZN", "ORCL"],
   AAPL: ["MSFT", "GOOGL", "DELL"],
+  AMZN: ["MSFT", "GOOGL", "WMT"],
+  META: ["GOOGL", "SNAP", "AMZN"],
+  GOOGL: ["META", "MSFT", "AMZN"],
+  GOOG: ["META", "MSFT", "AMZN"],
+  ORCL: ["MSFT", "SAP", "IBM"],
   TSLA: ["GM", "F", "RIVN"],
+  BABA: ["JD", "PDD", "0700.HK"],
+  "9988.HK": ["0700.HK", "3690.HK", "9618.HK"],
   "0700.HK": ["9988.HK", "3690.HK"],
 };
 
@@ -195,7 +208,7 @@ export const PIPELINE_SPECS: readonly PipelineStepSpec[] = [
     key: "industry",
     title: "比较行业与选择估值方法",
     actor: "fundamental",
-    deps: ["peers", "financials", "prices"],
+    deps: ["peers", "financials", "prices", "consensus"],
   },
   {
     key: "quality",
@@ -225,6 +238,8 @@ export const TABLE_SLOTS = [
   "dcf_scenarios",
   "dcf_sensitivity",
   "relative_valuation",
+  "forward_valuation",
+  "forward_scenarios",
   "cycle_forecast",
   "cycle_paths",
   "cycle_drivers",

@@ -34,6 +34,8 @@ export interface NormalizedFinancialRow {
   shares: number | null;
   delta_nwc: number | null;
   common_equity?: number | null;
+  minority_interest?: number | null;
+  operating_income?: number | null;
   gross_profit?: number | null;
   eps?: number | null;
   source?: string;
