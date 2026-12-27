@@ -71,8 +71,10 @@ export const SearchBudgetsSchema = z
   .transform((obj) => ({
     plan: obj.plan ?? DEFAULT_SEARCH_BUDGETS.plan,
     business: obj.business ?? DEFAULT_SEARCH_BUDGETS.business,
+    product: obj.product ?? DEFAULT_SEARCH_BUDGETS.product,
     industry: obj.industry ?? DEFAULT_SEARCH_BUDGETS.industry,
     quality: obj.quality ?? DEFAULT_SEARCH_BUDGETS.quality,
+    verify: obj.verify ?? DEFAULT_SEARCH_BUDGETS.verify,
     review: obj.review ?? DEFAULT_SEARCH_BUDGETS.review,
   }));
 
@@ -167,6 +169,7 @@ export const FinancialSnapshotSchema = z.object({
   date: z.string(),
   source: z.string(),
   warning: z.string().optional(),
+  advisories: z.array(z.string()).optional(),
 });
 export type FinancialSnapshot = z.infer<typeof FinancialSnapshotSchema>;
 
@@ -191,6 +194,7 @@ export const MarketPricesSchema = z.object({
   recent: z.array(PriceBarSchema).optional(),
   early_close_note: z.string().optional(),
   warning: z.string().optional(),
+  advisories: z.array(z.string()).optional(),
 });
 export type MarketPrices = z.infer<typeof MarketPricesSchema>;
 
@@ -205,6 +209,7 @@ export const ProfileSnapshotSchema = z.object({
   date: z.string(),
   source: z.string(),
   warning: z.string().optional(),
+  advisories: z.array(z.string()).optional(),
 });
 export type ProfileSnapshot = z.infer<typeof ProfileSnapshotSchema>;
 
@@ -231,6 +236,7 @@ export const PeersSnapshotSchema = z.looseObject({
   date: z.string(),
   multiples: z.record(z.string(), PeerMultiplesSchema).default({}),
   warning: z.string().optional(),
+  advisories: z.array(z.string()).optional(),
 });
 export type PeersSnapshot = z.infer<typeof PeersSnapshotSchema>;
 
@@ -254,6 +260,7 @@ export const ConsensusSnapshotSchema = z.looseObject({
   date: z.string(),
   estimates: z.array(ConsensusEstimateSchema).optional(),
   warning: z.string().optional(),
+  advisories: z.array(z.string()).optional(),
 });
 export type ConsensusSnapshot = z.infer<typeof ConsensusSnapshotSchema>;
 
@@ -596,6 +603,7 @@ export const ValuationOutputSchema = z.object({
   tables: z.array(TableBlockSchema),
   notes: z.string(),
   warning: z.string().optional(),
+  advisories: z.array(z.string()).optional(),
   metrics: ValuationMetricsSchema.optional(),
   cycle: CycleOutputSchema.optional(),
   latest_quarter: FinancialRowSchema.optional(),
@@ -627,7 +635,14 @@ export const JobStatusSchema = z.enum([
 ]);
 export type JobStatus = z.infer<typeof JobStatusSchema>;
 
-export const ActorRoleSchema = z.enum(["lead", "fundamental", "finance", "tool"]);
+export const ActorRoleSchema = z.enum([
+  "lead",
+  "fundamental",
+  "product",
+  "finance",
+  "verifier",
+  "tool",
+]);
 
 export const ResearchUnitSchema = z.object({
   title: z.string(),
@@ -689,6 +704,7 @@ export const StepStateSchema = z.object({
   units: z.array(ResearchUnitSchema).optional(),
   rounds: z.array(SearchRoundSchema).optional(),
   events: z.array(z.string()).optional(),
+  advisories: z.array(z.string()).optional(),
   requests: z.number().int().min(0).optional(),
   draft: z.record(z.string(), z.unknown()).optional(),
   unresolved: z.array(z.string()).optional(),

@@ -33,9 +33,7 @@ import type {
 } from "../shared/contracts.js";
 import { SCOPES, type StepKey } from "../steps/index.js";
 import { calculate, valuationNumbersEqual } from "../valuation/index.js";
-
-const FUTURE_HINTS_RE =
-  /(Q\+[1-4]|FY\d{2}Q[1-4]|财报发布后|后续|未来|下季|下半年|2027|2028|2029|首次公开S-1|预计交付|预计到账)/;
+import { cleanGapText, dedupeSemanticGaps, isFutureTrackingItem } from "./gaps.js";
 
 const HISTORICAL_SLOTS = new Set(["history_profit", "history_cashflow", "history_balance"]);
 
@@ -332,7 +330,7 @@ function buildExhibit(
   const stepData = d[step] as Record<string, unknown> | undefined;
   const rows = stepData?.[field];
   if (!Array.isArray(rows) || rows.length === 0) return [];
-  const rawSpec = SCOPES[step][field];
+  const rawSpec = SCOPES[step]?.[field] ?? SCOPES.product?.[field];
   let headers = Array.isArray(rawSpec) ? [...rawSpec] : [];
   const firstRow = rows[0] as unknown[];
   const width = Array.isArray(firstRow) ? firstRow.length : 0;
@@ -353,7 +351,14 @@ function buildExhibit(
   ];
 }
 
-const SKIP_SNAPSHOT_KEYS = new Set(["date", "source", "warning", "estimates", "multiples"]);
+const SKIP_SNAPSHOT_KEYS = new Set([
+  "date",
+  "source",
+  "warning",
+  "advisories",
+  "estimates",
+  "multiples",
+]);
 
 function buildSnapshot(
   d: Record<string, unknown>,
@@ -619,6 +624,7 @@ export function buildAuditLines(
   job: Pick<JobRecord, "question" | "steps">,
   topics: readonly TopicLike[],
   maxPerBucket = 5,
+  verifyResult?: Record<string, unknown> | null,
 ): string[] {
   const audit: string[] = [];
   if (job.question) {
@@ -632,14 +638,30 @@ export function buildAuditLines(
     }
   }
 
-  const priorityOrder = ["review", "quality", "business", "industry"] as const;
+  const verify =
+    verifyResult ?? (job.steps.verify?.result as Record<string, unknown> | undefined) ?? null;
+  const verifySummary = verify && typeof verify.summary === "string" ? verify.summary.trim() : "";
+  const verifyResolved =
+    verify && Array.isArray(verify.resolved) ? (verify.resolved as string[][]) : [];
+  const verifyRemaining =
+    verify && Array.isArray(verify.remaining_gaps) ? (verify.remaining_gaps as string[][]) : [];
+  const hasVerifyClosure =
+    verify !== null && (verifyResolved.length > 0 || verifyRemaining.length > 0);
+
+  if (verifySummary && hasVerifyClosure) {
+    audit.push(`缺口补查与核验结论：${verifySummary}`);
+  }
+
+  const priorityOrder = hasVerifyClosure
+    ? (["review"] as const)
+    : (["review", "quality", "business", "product", "industry"] as const);
   const steps = job.steps;
-  const orderedSources: string[][] = [];
+  const rawCandidates: string[] = [];
   for (const key of priorityOrder) {
     const step = steps[key];
     if (!step) continue;
     const deferred = (step.units ?? []).filter((u) => u.deferred).map((u) => u.title);
-    orderedSources.push(dedupeStrings([...deferred, ...(step.unresolved ?? [])]));
+    rawCandidates.push(...dedupeStrings([...deferred, ...(step.unresolved ?? [])]));
   }
   if (steps.plan) {
     const planStep = steps.plan;
@@ -648,27 +670,40 @@ export function buildAuditLines(
       topics.length > 0
         ? planDeferred
         : dedupeStrings([...planDeferred, ...(planStep.unresolved ?? [])]);
-    if (planItems.length > 0) {
-      orderedSources.push(planItems);
-    }
+    rawCandidates.push(...planItems);
   }
 
-  const seen = new Set<string>();
-  const currentGaps: string[] = [];
-  const futureItems: string[] = [];
-  for (const rawList of orderedSources) {
-    for (const rawQ of rawList) {
-      const cleanQ = rawQ.replace(/https?:\/\/\S+|\[[^\]]*\]/gi, "").trim();
-      const norm = cleanQ.toLowerCase();
-      if (!cleanQ || seen.has(norm)) continue;
-      seen.add(norm);
-      if (FUTURE_HINTS_RE.test(cleanQ)) {
-        futureItems.push(cleanQ);
-      } else {
-        currentGaps.push(cleanQ);
+  // Also include future-tracking items from upstream steps even when verify closed current gaps.
+  if (hasVerifyClosure) {
+    for (const key of ["quality", "business", "product", "industry"] as const) {
+      const step = steps[key];
+      if (!step) continue;
+      for (const raw of step.unresolved ?? []) {
+        if (isFutureTrackingItem(raw)) {
+          rawCandidates.push(raw);
+        }
       }
     }
   }
+
+  const verifiedRemainingLines = verifyRemaining
+    .filter((row) => Array.isArray(row) && row.length >= 3 && row[0]?.trim())
+    .map((row) => `${row[0]!.trim()}（影响：${row[1]!.trim()}；${row[2]!.trim()}）`);
+
+  const dedupedRaw = dedupeSemanticGaps(rawCandidates);
+  const currentFromSteps: string[] = [];
+  const futureItems: string[] = [];
+  for (const item of dedupedRaw) {
+    const clean = cleanGapText(item);
+    if (!clean) continue;
+    if (isFutureTrackingItem(clean)) {
+      futureItems.push(clean);
+    } else {
+      currentFromSteps.push(clean);
+    }
+  }
+
+  const currentGaps = dedupeSemanticGaps([...verifiedRemainingLines, ...currentFromSteps]);
 
   if (currentGaps.length > 0) {
     audit.push("【当前公开披露缺口（按影响优先级排序）】");
@@ -1003,10 +1038,36 @@ export function composeReport(
     add(bizTitle, bizText, [...segments, ...customers, ...quarterly], "业务与业绩", bizSubs);
   }
 
-  // --- Industry supply/demand & competition ---
+  // --- Product portfolio & technical competitiveness (dedicated pillar on v2.1+ jobs) ---
+  const prod = d.product as Record<string, unknown> | undefined;
+  const hasProductStep = Boolean(prod && typeof prod === "object");
+  if (hasProductStep) {
+    const [prodTitle, prodText, prodSubs] = formatChapter(
+      d,
+      topics,
+      "product",
+      "产品矩阵与技术竞争力",
+      prod?.product as string | undefined,
+    );
+    add(
+      prodTitle,
+      prodText,
+      [
+        ...buildExhibit(d, "product", "roadmap", "核心业务产品路线图与代际竞争力"),
+        ...buildExhibit(d, "product", "comparison", "核心产品与竞品对标"),
+      ],
+      "产品竞争力",
+      prodSubs,
+    );
+  }
+
+  // --- Industry supply/demand & peer landscape ---
   const peers = buildSnapshot(d, "peers", "上市同业估值", ["代码", "日期与市盈率口径"]);
-  const peersObj = d.peers as { warning?: string } | undefined;
-  let peerNote = peersObj?.warning ?? "";
+  const peersObj = d.peers as { warning?: string; advisories?: string[] } | undefined;
+  const peerAdvisoryText = Array.isArray(peersObj?.advisories)
+    ? peersObj.advisories.filter((x) => typeof x === "string" && x.trim()).join("；")
+    : "";
+  let peerNote = [peersObj?.warning, peerAdvisoryText].filter(Boolean).join("；");
   if (peers.length > 0) {
     const table = peers[0]!;
     if (plan.comparables && Object.keys(plan.comparables).length > 0) {
@@ -1015,7 +1076,7 @@ export function composeReport(
         row.splice(1, 0, plan.comparables[row[0]!] ?? "");
       }
     }
-    table.note = `市盈率采用公司整体盈利，不代表单项业务。${peerNote}`;
+    table.note = `市盈率采用公司整体盈利，不代表单项业务。${peerNote ? ` ${peerNote}` : ""}`;
   } else {
     peerNote = peerNote || "未选出有充分依据的上市同业，不作倍数对照。";
   }
@@ -1024,22 +1085,27 @@ export function composeReport(
     d,
     topics,
     "industry",
-    "行业供需与竞争对照",
+    hasProductStep ? "行业供需与市场空间" : "行业供需与竞争对照",
     ind.industry as string | undefined,
-    ind.competition as string | undefined,
+    hasProductStep ? null : (ind.competition as string | undefined),
     peers.length === 0 ? peerNote : null,
   );
+  const legacyProductTables = hasProductStep
+    ? []
+    : [
+        ...buildExhibit(d, "industry", "roadmap", "核心业务产品路线图与代际竞争力"),
+        ...buildExhibit(d, "industry", "comparison", "核心竞争对手"),
+      ];
   add(
     indTitle,
     indText,
     [
-      ...buildExhibit(d, "industry", "roadmap", "核心业务产品路线图与代际竞争力"),
-      ...buildExhibit(d, "industry", "comparison", "核心竞争对手"),
+      ...legacyProductTables,
       ...buildExhibit(d, "industry", "capacity", "产能释放与供需时间线"),
       ...buildExhibit(d, "industry", "balance", "同口径供需增速"),
       ...peers,
     ],
-    "供需与竞争",
+    hasProductStep ? "行业供需" : "供需与竞争",
     indSubs,
   );
 
@@ -1268,11 +1334,16 @@ export function composeReport(
   );
 
   // --- Structured appendix: methodology + prioritized audit ---
-  const auditText = buildAuditLines(job, topics).join("\n");
+  const verifyResult =
+    d.verify && typeof d.verify === "object" ? (d.verify as Record<string, unknown>) : null;
+  const verifyTables = verifyResult
+    ? buildExhibit(d, "verify", "resolved", "缺口补查与交叉核验已闭环事项")
+    : [];
+  const auditText = buildAuditLines(job, topics, 5, verifyResult).join("\n");
   add(
     "附录：估值口径与研究审计",
     [v.notes, auditText].filter(Boolean).join("\n"),
-    workings,
+    [...verifyTables, ...workings],
     null,
     undefined,
     "appendix",

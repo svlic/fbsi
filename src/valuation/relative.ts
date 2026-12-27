@@ -768,7 +768,7 @@ export function presentForwardMultiple(
   tables: TableBlock[],
   summary: string[],
   notes: string[],
-  warnings?: string[],
+  advisories?: string[],
 ): ForwardMultipleRunOutcome {
   const {
     key,
@@ -968,23 +968,19 @@ export function presentForwardMultiple(
   if (anomalousCodes.length > 0) {
     const anomalyDetail = anomalousCodes.map((c) => `${c}（${anomalousMap[c]}）`).join("；");
     const anomalyMsg = `数据商同业远期倍数存在口径异常：${anomalyDetail}；不可直接用含异常样本的同业中位数定锚溢折价，须以联网核实口径或剔除后样本对照。`;
-    notes.push(`【同业口径审计】${anomalyMsg}`);
-    if (warnings) {
-      warnings.push(anomalyMsg);
-    }
+    notes.push(`同业口径审计：${anomalyMsg}`);
+    advisories?.push(anomalyMsg);
   }
 
   if (smallPeerSample) {
     const validCount = Object.keys(entry.peerSample).length - anomalousCodes.length;
     const sampleMsg = `同业有效样本仅 ${Math.max(validCount, 0)} 家，中位数代表性有限，不可仅凭该中位数推断估值溢折价。`;
-    notes.push(`【同业样本提醒】${sampleMsg}`);
-    if (warnings) {
-      warnings.push(sampleMsg);
-    }
+    notes.push(`同业样本提醒：${sampleMsg}`);
+    advisories?.push(sampleMsg);
   }
 
   notes.push(
-    `【${methodName}口径】锚定 FY${assumptions.metric_year} ${isPe ? "预期 EPS" : "预期收入"} ${fmt(assumptions.forward_metric)} 与目标倍数 ${fmt(assumptions.multiple)} 倍（悲观 ${fmt(assumptions.bear_multiple)} 倍 / 乐观 ${fmt(assumptions.bull_multiple)} 倍）` +
+    `${methodName}口径：锚定 FY${assumptions.metric_year} ${isPe ? "预期 EPS" : "预期收入"} ${fmt(assumptions.forward_metric)} 与目标倍数 ${fmt(assumptions.multiple)} 倍（悲观 ${fmt(assumptions.bear_multiple)} 倍 / 乐观 ${fmt(assumptions.bull_multiple)} 倍）` +
       (discountYears > 0 ? `，按 ${pct(discountRate)} 折现 ${discountYears} 年` : "") +
       (assumptions.diluted_shares ? `，基准稀释股数 ${fmt(effectiveShares)} 百万股` : "") +
       `。${hurdleNote}。定价依据：${assumptions.basis}`,
@@ -1000,7 +996,7 @@ export function presentForwardMultiple(
   };
 }
 
-/** Run forward-multiple valuation and populate tables, summary, notes, and warnings. */
+/** Run forward-multiple valuation and populate tables, summary, notes, warnings, and advisories. */
 export function runForwardMultiple(
   key: ForwardMethodKey,
   inputs: Partial<Record<ForwardMethodKey, ForwardInputEntry>>,
@@ -1011,6 +1007,7 @@ export function runForwardMultiple(
   summary: string[],
   notes: string[],
   warnings: string[],
+  advisories?: string[],
 ): ForwardMultipleRunOutcome | null {
   const result = computeForwardMultiple(key, inputs, assumptions, price);
   if (!result.ok) {
@@ -1024,6 +1021,6 @@ export function runForwardMultiple(
     tables,
     summary,
     notes,
-    warnings,
+    advisories,
   );
 }

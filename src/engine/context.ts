@@ -25,7 +25,7 @@ import {
 export const NOTE_TRUNCATE_LIMIT = 600;
 
 const STRIP_MATERIAL_FIELDS = new Set(["history", "tables", "recent", "monthly_volume"]);
-const DEEP_PRUNE_UPSTREAM = ["business", "industry", "quality"] as const;
+const DEEP_PRUNE_UPSTREAM = ["business", "product", "industry", "quality"] as const;
 const DEEP_PRUNE_TABLES = [
   "segments",
   "customers",
@@ -112,6 +112,7 @@ export function contextFor(
   data: Record<string, unknown>,
   current: ResearchUnit,
   valuationHooks: StepValuationHooks = DEFAULT_VALUATION_HOOKS,
+  verificationTargets?: readonly { sourceStep: string; kind: string; question: string }[],
 ): Record<string, unknown> {
   const state = job.steps[step]!;
   const isSearch = current.kind === "search";
@@ -159,7 +160,23 @@ export function contextFor(
     }
   }
 
-  if (isSearch || depth > 0) {
+  if (step === "verify") {
+    // Keep verify context lean: latest fiscal year, peers/consensus/valuation summary,
+    // and prune verbose upstream tables to save tokens.
+    if (materials.financials && Array.isArray(materials.financials.rows)) {
+      materials.financials.rows = materials.financials.rows.slice(-1);
+    }
+    if (materials.financials && Array.isArray(materials.financials.quarters)) {
+      materials.financials.quarters = materials.financials.quarters.slice(-4);
+    }
+    for (const upstream of DEEP_PRUNE_UPSTREAM) {
+      const upObj = materials[upstream];
+      if (!upObj) continue;
+      for (const tblKey of DEEP_PRUNE_TABLES) {
+        delete upObj[tblKey];
+      }
+    }
+  } else if (isSearch || depth > 0) {
     if (step === "review") {
       if (materials.financials && Array.isArray(materials.financials.rows)) {
         materials.financials.rows = materials.financials.rows.slice(-1);
@@ -206,6 +223,14 @@ export function contextFor(
     materials,
     references: compactRefs(refs, isSearch ? 40 : 60),
   };
+
+  if (step === "verify" && verificationTargets && verificationTargets.length > 0) {
+    context.verification_targets = verificationTargets.map((t) => ({
+      source: t.sourceStep,
+      kind: t.kind,
+      question: t.question,
+    }));
+  }
 
   const cal = fiscalCalendarHint(data);
   if (cal) {

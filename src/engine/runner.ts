@@ -46,6 +46,7 @@ import {
   validateStepOutput,
 } from "../steps/index.js";
 import { contextFor } from "./context.js";
+import { collectVerificationTargets } from "./gaps.js";
 
 export const READ_TIMEOUT = "读取空闲超时，原请求状态未知";
 export const DEADLINE = "执行时限已到";
@@ -59,10 +60,14 @@ export interface RunnerPorts {
   valuation?: StepValuationHooks;
 }
 
+export type ConcurrencyScheduler = <T>(fn: () => Promise<T>) => Promise<T>;
+
 export interface AnalyzeStepOptions {
   prompts?: Record<string, string> | null;
   signal?: AbortSignal;
   maxRequests?: number;
+  /** Optional fine-grained concurrency limiter shared across the DAG workflow. */
+  schedule?: ConcurrencyScheduler;
 }
 
 export function createUnit(
@@ -98,12 +103,6 @@ export function searchLimit(
       : (DEFAULT_SEARCH_BUDGETS[step] ?? MAX_SEARCHES);
   if (step === "quality" && methodFor(data, valuationHooks) === "cycle") {
     // Cycle DCF schedules 2 dedicated search units alongside topic searches.
-    limit = Math.max(limit, 5);
-  } else if (step === "industry") {
-    // Industry schedules 2 dedicated units (full-portfolio product roadmap + valuation benchmark) alongside topics.
-    limit = Math.max(limit, 5);
-  } else if (step === "business" || step === "quality") {
-    // Dedicated deep-research units alongside topic searches.
     limit = Math.max(limit, 4);
   }
   return Math.min(MAX_SEARCHES, Math.max(1, limit));
@@ -405,14 +404,31 @@ export async function analyzeStep(
   const valHooks = ports.valuation ?? DEFAULT_VALUATION_HOOKS;
   const maxRequests = options?.maxRequests ?? MAX_REQUESTS;
   const signal = options?.signal;
+  const schedule: ConcurrencyScheduler = options?.schedule ?? ((fn) => fn());
   const effectivePrompts = resolvePrompts(
     options?.prompts !== undefined ? options.prompts : job.prompts,
   );
   const stepScope = scopeFor(step, effectivePrompts);
-  const maxSearches = searchLimit(step, cfg, data, valHooks);
-  const maxDepth = depthLimit(cfg);
+  let maxSearches = searchLimit(step, cfg, data, valHooks);
+  const maxDepth = step === "verify" ? 0 : depthLimit(cfg);
+  const verificationTargets = step === "verify" ? collectVerificationTargets(job, data) : undefined;
 
   if (!state.units) {
+    // Zero-cost fast-path for `verify` when upstream branches left no verifiable public gaps.
+    if (step === "verify" && (!verificationTargets || verificationTargets.length === 0)) {
+      state.units = [];
+      state.rounds = [];
+      state.events = ["上游各分支未遗留需补查的公开披露缺口，跳过额外联网检索"];
+      state.requests = 0;
+      state.draft = {};
+      await save(job);
+      return {
+        summary: "上游各分支已闭环覆盖关键公开披露，无须额外补查的公开缺口。",
+        resolved: [],
+        remaining_gaps: [],
+      };
+    }
+
     const plan = data.plan as { topics?: PlanTopic[] } | undefined;
     const assigned = (plan?.topics ?? [])
       .filter((t) => t.owner === step)
@@ -426,7 +442,16 @@ export async function analyzeStep(
     if (step === "business") {
       state.units.push(
         createUnit(
-          "核查公司战略沿革、重大并购与产品迭代，单品与整机商业模式对毛利及现金占用的差异，核心大客户从规划到回款的订单进度（含集中度/权证/取消条款），以及管理层稳定性、近8—12季指引偏差、Form 4/高管内部人交易与前五大机构股东变动、薪酬激励一致性及回购抵消股权激励稀释效果",
+          "核查公司战略沿革与重大并购，单品与整机商业模式对毛利及现金占用的差异，核心大客户从规划到回款的订单进度（含集中度/权证/取消条款），以及管理层稳定性、近8—12季指引偏差、Form 4 高管内部人交易与前五大机构股东变动、薪酬激励一致性及回购抵消股权激励稀释效果",
+          0,
+          null,
+          { dedicated: true },
+        ),
+      );
+    } else if (step === "product") {
+      state.units.push(
+        createUnit(
+          "核查公司所有核心业务线（凡占总收入≥15%或贡献主要利润/增量的产品线，严禁只查单一热点业务而遗漏传统基本盘）的在售代与未来1—2代产品路线图、技术架构与制程节点、公司技术日及权威第三方同负载实测性能/能效/TCO与主要竞品及客户自研方案的同代对比、平台导入与量产窗口",
           0,
           null,
           { dedicated: true },
@@ -435,20 +460,29 @@ export async function analyzeStep(
     } else if (step === "industry") {
       state.units.push(
         createUnit(
-          "核查公司所有核心业务分部（凡占总收入≥15%或贡献主要利润/增量的产品线，严禁只查单一热点业务而遗漏传统基本盘）的在售代与未来1—2代产品路线图、架构与制程节点、公司技术日及权威第三方实测性能/能效/TCO与主要竞品（含客户自研）同代对比、平台导入与量产窗口，以及绝对货币金额口径的分细分市场TAM/SAM规模",
+          "核查行业主流估值范式、3/5/10年历史估值分位、分组同业估值与盈利质量对齐（重点核实 peers 中口径存疑的异常远期倍数）以及多业务 SOTP/反向DCF/PEG/FCF收益率交叉参考",
           0,
           null,
           { dedicated: true },
         ),
       );
-      state.units.push(
-        createUnit(
-          "检索最新财报后3至6家署名券商及研究机构对本标的的估值方法、目标价与核心假设（注明PE/EV-EBITDA/EV-Sales/PB/SOTP/DCF及预测年份与倍数），核查3/5/10年历史估值分位、分组同业（核实异常远期PE并对齐增速/毛利率/ROIC/现金流率）的常用主流估值方法与多业务SOTP交叉估值参考",
-          0,
-          null,
-          { dedicated: true },
-        ),
-      );
+    } else if (step === "verify" && verificationTargets && verificationTargets.length > 0) {
+      const cap = Math.max(1, maxSearches);
+      const grouped: string[] = [];
+      if (verificationTargets.length <= cap) {
+        for (const t of verificationTargets) grouped.push(t.question);
+      } else {
+        for (let i = 0; i < cap - 1; i++) {
+          grouped.push(verificationTargets[i]!.question);
+        }
+        grouped.push(
+          verificationTargets
+            .slice(cap - 1)
+            .map((t) => t.question)
+            .join("；"),
+        );
+      }
+      state.units = grouped.map((q) => createUnit(q, 0, null, { dedicated: true }));
     } else if (step === "review") {
       state.units = [
         createUnit(
@@ -478,6 +512,8 @@ export async function analyzeStep(
         ),
       );
     }
+    const initialSearchCount = state.units.filter((u) => u.kind === "search").length;
+    maxSearches = Math.min(MAX_SEARCHES, Math.max(maxSearches, initialSearchCount));
   } else {
     state.rounds ??= [];
     state.events ??= [];
@@ -494,29 +530,12 @@ export async function analyzeStep(
   const baseUrl = cfg.base ?? "";
   const model = cfg.model ?? "";
 
-  while (true) {
-    if (signal?.aborted) {
-      throw signal.reason ?? new DOMException("Aborted", "AbortError");
-    }
+  const refreshStepStatus = () => {
+    const anyRetrying = (state.units ?? []).some((u) => u.status === "Retrying");
+    state.status = anyRetrying ? "Retrying" : "Running";
+  };
 
-    let current = state.units.find((u) => u.status !== "Completed" && u.status !== "Partial");
-    if (!current) {
-      const missing: Record<string, string | string[]> = {};
-      for (const [k, spec] of Object.entries(stepScope)) {
-        if (!(k in (state.draft ?? {}))) {
-          missing[k] = Array.isArray(spec) ? [...spec] : spec;
-        }
-      }
-      if (step === "quality" && !("assumptions" in (state.draft ?? {}))) {
-        missing.forecast = stepScope.forecast!;
-      }
-      if (Object.keys(missing).length === 0) {
-        return state.draft ?? {};
-      }
-      current = createUnit("整理研究结论", 0, missing);
-      state.units.push(current);
-    }
-
+  const runUnit = async (current: ResearchUnit, unitSignal?: AbortSignal): Promise<void> => {
     const search = current.kind === "search";
     if (
       current.status === "Failed" &&
@@ -526,12 +545,12 @@ export async function analyzeStep(
       deferFollowUp(state, current)
     ) {
       await save(job);
-      continue;
+      return;
     }
 
     for (let n = 0; n <= retries; n++) {
-      if (signal?.aborted) {
-        throw signal.reason ?? new DOMException("Aborted", "AbortError");
+      if (unitSignal?.aborted) {
+        throw unitSignal.reason ?? new DOMException("Aborted", "AbortError");
       }
 
       if (
@@ -542,10 +561,10 @@ export async function analyzeStep(
         state.events ??= [];
         state.events.push("为整理结论保留最后一次生成请求");
         await save(job);
-        break;
+        return;
       }
 
-      const context = contextFor(step, job, data, current, valHooks);
+      const context = contextFor(step, job, data, current, valHooks, verificationTargets);
       let prompt = buildInstructions(
         step,
         state,
@@ -577,7 +596,7 @@ export async function analyzeStep(
       current.status = n > 0 ? "Retrying" : "Running";
       current.attempts += 1;
       delete current.error;
-      state.status = current.status;
+      refreshStepStatus();
       await save(job);
 
       const startMs = ports.clock.monotonicMs();
@@ -596,25 +615,27 @@ export async function analyzeStep(
               })
             : null;
 
-        rawResponse = await ports.llm.respond({
-          baseUrl,
-          apiKey,
-          model,
-          instructions: prompt,
-          context,
-          search,
-          background,
-          timeoutMs: seconds * 1000,
-          responseId: current.response_id,
-          signal,
-          onResponseId: async (id) => {
-            current.response_id = id;
-            await save(job);
-          },
-          ...(schemaBundle
-            ? { jsonSchema: schemaBundle.jsonSchema, schemaName: schemaBundle.schemaName }
-            : {}),
-        });
+        rawResponse = await schedule(() =>
+          ports.llm.respond({
+            baseUrl,
+            apiKey,
+            model,
+            instructions: prompt,
+            context,
+            search,
+            background,
+            timeoutMs: seconds * 1000,
+            responseId: current.response_id,
+            signal: unitSignal,
+            onResponseId: async (id) => {
+              current.response_id = id;
+              await save(job);
+            },
+            ...(schemaBundle
+              ? { jsonSchema: schemaBundle.jsonSchema, schemaName: schemaBundle.schemaName }
+              : {}),
+          }),
+        );
 
         delete current.response_id;
         const fullRefs = collectReferences(job.steps, [...Object.keys(data), step]);
@@ -661,7 +682,7 @@ export async function analyzeStep(
           duration_ms: Math.max(0, Math.round(ports.clock.monotonicMs() - startMs)),
         });
       } catch (exc) {
-        if (isAbortError(exc, signal)) {
+        if (isAbortError(exc, unitSignal)) {
           throw exc;
         }
 
@@ -714,18 +735,18 @@ export async function analyzeStep(
             splitUnit(step, state, current, { maxSearches, maxRequests }))
         ) {
           await save(job);
-          break;
+          return;
         }
 
         const delay = computeRetryDelay(exc, n, ports.clock);
         if (action === "retry" && n < retries && delay <= seconds) {
-          state.status = "Retrying";
           current.status = "Retrying";
+          refreshStepStatus();
           if (delay > 2 ** n) {
             state.events.push(`服务要求等待，约 ${Math.round(delay)} 秒后重试`);
           }
           await save(job);
-          await ports.clock.sleep(delay * 1000, signal);
+          await ports.clock.sleep(delay * 1000, unitSignal);
           continue;
         }
 
@@ -735,7 +756,7 @@ export async function analyzeStep(
           (!background && exc instanceof LlmTransportError && exc.code === "network_interrupted");
         if (search && transient && deferFollowUp(state, current)) {
           await save(job);
-          break;
+          return;
         }
 
         throw new ResearchError(error, { cause: exc });
@@ -743,8 +764,73 @@ export async function analyzeStep(
 
       delete current.feedback;
       current.status = "Completed";
+      refreshStepStatus();
       await save(job);
-      break;
+      return;
     }
+  };
+
+  while (true) {
+    if (signal?.aborted) {
+      throw signal.reason ?? new DOMException("Aborted", "AbortError");
+    }
+
+    // Run all ready sibling search units in the current wave concurrently under `schedule`.
+    const pendingSearches = state.units.filter(
+      (u) => u.kind === "search" && u.status !== "Completed" && u.status !== "Partial",
+    );
+    if (pendingSearches.length === 1) {
+      await runUnit(pendingSearches[0]!, signal);
+      continue;
+    }
+    if (pendingSearches.length > 1) {
+      const waveController = new AbortController();
+      const onParentAbort = () => waveController.abort(signal?.reason);
+      signal?.addEventListener("abort", onParentAbort, { once: true });
+      let firstError: unknown = null;
+      try {
+        await Promise.allSettled(
+          pendingSearches.map((u) =>
+            runUnit(u, waveController.signal).catch((err) => {
+              if (firstError === null && !isAbortError(err, waveController.signal)) {
+                firstError = err;
+                waveController.abort(err);
+              } else if (firstError === null && signal?.aborted) {
+                firstError = err;
+              }
+            }),
+          ),
+        );
+      } finally {
+        signal?.removeEventListener("abort", onParentAbort);
+      }
+      if (firstError !== null) {
+        throw firstError;
+      }
+      continue;
+    }
+
+    // Once all searches finish, run format units sequentially to keep `completed_fields` consistent.
+    let current = state.units.find(
+      (u) => u.kind === "format" && u.status !== "Completed" && u.status !== "Partial",
+    );
+    if (!current) {
+      const missing: Record<string, string | string[]> = {};
+      for (const [k, spec] of Object.entries(stepScope)) {
+        if (!(k in (state.draft ?? {}))) {
+          missing[k] = Array.isArray(spec) ? [...spec] : spec;
+        }
+      }
+      if (step === "quality" && !("assumptions" in (state.draft ?? {}))) {
+        missing.forecast = stepScope.forecast!;
+      }
+      if (Object.keys(missing).length === 0) {
+        return state.draft ?? {};
+      }
+      current = createUnit("整理研究结论", 0, missing);
+      state.units.push(current);
+    }
+
+    await runUnit(current, signal);
   }
 }

@@ -1293,6 +1293,7 @@ describe("MarketDataAdapter — 21 edge-case scenarios", () => {
     expect(peers.multiples.NVDA?.forward_eps).toBeCloseTo(5.5, 4);
     expect(peers.multiples.NVDA?.anomaly_note).toContain("高增速高盈利标的预期PE异常偏低");
     expect(String(peers.NVDA)).toContain("口径存疑");
-    expect(peers.warning).toContain("NVDA");
+    expect(peers.warning).toBeUndefined();
+    expect(peers.advisories?.some((a) => a.includes("NVDA"))).toBe(true);
   });
 });

@@ -10,8 +10,10 @@ import { api } from "../api.js";
 const BUDGET_FIELDS: Array<{ key: SearchStepKey; label: string }> = [
   { key: "plan", label: "规划 (plan)" },
   { key: "business", label: "业务 (business)" },
+  { key: "product", label: "产品 (product)" },
   { key: "industry", label: "行业 (industry)" },
   { key: "quality", label: "财务 (quality)" },
+  { key: "verify", label: "核验 (verify)" },
   { key: "review", label: "终审 (review)" },
 ];
 
@@ -77,8 +79,10 @@ export function SettingsPage({ cfg, onUpdated, onNotice }: SettingsPageProps) {
         search_budgets: {
           plan: Number(budgets.plan),
           business: Number(budgets.business),
+          product: Number(budgets.product),
           industry: Number(budgets.industry),
           quality: Number(budgets.quality),
+          verify: Number(budgets.verify),
           review: Number(budgets.review),
         },
         background,

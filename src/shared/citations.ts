@@ -39,6 +39,18 @@ export function cleanText<T>(value: T): T {
   return value;
 }
 
+const PROVENANCE_STAMP_RE =
+  /【(?:公司披露|管理层指引|一致预期|第三方实测|第三方研究|媒体转述|自主估算|自主测算|公告披露|公开披露|实际披露值|基准预测假设|高置信度|中置信度|低置信度)(?:[｜|／/、][^】]{1,20})?】\s*/g;
+
+/**
+ * Strip repetitive robotic provenance rubber-stamp prefixes such as `【公司披露】`
+ * or `【自主估算】` while keeping the underlying prose and citations intact.
+ */
+export function stripProvenanceStampTags(text: string): string {
+  const cleaned = text.replace(PROVENANCE_STAMP_RE, "").trim();
+  return cleaned.length > 0 ? cleaned : text.trim();
+}
+
 /**
  * Validate and canonicalize inline bracket citations (`[plan:1]`, `[profile]`, etc.).
  * Throws an Error with a user-safe Chinese message on malformed or unknown citations.

@@ -860,10 +860,11 @@ describe("Forward multiple valuation (forward_pe & forward_ev_sales) and DCF nor
     const scenarios = out.tables.find((t) => t.slot === "forward_scenarios");
     expect(scenarios?.note).toContain("买价上限");
 
-    expect(out.warning).toContain("同业有效样本仅 2 家");
-    expect(out.notes).toContain("【利润口径差异】");
+    expect(out.warning).toBeUndefined();
+    expect(out.advisories?.some((a) => a.includes("同业有效样本仅 2 家"))).toBe(true);
+    expect(out.notes).toContain("利润口径差异：");
     expect(out.notes).toContain("902.00");
-    expect(out.notes).toContain("【资本回报参考】");
+    expect(out.notes).toContain("资本回报参考：");
     const curMult = out.tables.find((t) => t.slot === "current_multiples");
     expect(curMult?.note).toContain("1,640.00");
     expect(cross!.narrative).toBe(true);
@@ -950,11 +951,12 @@ describe("Forward multiple valuation (forward_pe & forward_ev_sales) and DCF nor
       true,
     );
     expect(out.metrics?.peer_multiple).toBeCloseTo(22.0, 4);
-    expect(out.notes).toContain("【同业口径审计】");
-    expect(out.warning).toContain("NVDA");
+    expect(out.notes).toContain("同业口径审计：");
+    expect(out.warning).toBeUndefined();
+    expect(out.advisories?.some((a) => a.includes("NVDA"))).toBe(true);
     expect(out.notes).toContain("杜邦拆解");
     expect(out.notes).toContain("76,852.00");
-    expect(out.notes).toContain("【营运资本基准】");
+    expect(out.notes).toContain("营运资本基准：");
     expect(out.notes).toContain("DSO");
     expect(out.notes).toContain("DIO");
     expect(out.notes).toContain("DPO");

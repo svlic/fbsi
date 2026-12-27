@@ -79,7 +79,15 @@ describe("SQLite Storage Adapter — legacy_research.db compatibility & migratio
         retries: 1,
         background: true,
         max_depth: 1,
-        search_budgets: { plan: 2, business: 3, industry: 3, quality: 4, review: 3 },
+        search_budgets: {
+          plan: 2,
+          business: 3,
+          product: 3,
+          industry: 3,
+          quality: 4,
+          verify: 2,
+          review: 3,
+        },
         include_candles: false,
       });
       expect(secret).toBe("sk-legacy-oracle-test-key");

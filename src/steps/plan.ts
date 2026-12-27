@@ -7,13 +7,13 @@ import type { FieldSpec, StepSlice, StepValidationHelpers } from "./registry.js"
 
 export interface PlanTopic {
   title: string;
-  owner: "business" | "industry" | "quality";
+  owner: "business" | "product" | "industry" | "quality";
   question: string;
   metric: string;
   basis: string;
 }
 
-const VALID_OWNERS = new Set(["business", "industry", "quality"]);
+const VALID_OWNERS = new Set(["business", "product", "industry", "quality"]);
 
 export const PLAN_FIELDS: Readonly<Record<string, FieldSpec>> = {
   plan: {
@@ -53,7 +53,7 @@ function validateTopicsRows(rows: string[][], helpers: StepValidationHelpers): P
     const i = idx + 1;
     const [title, owner, question, metric, basis] = rows[idx]!;
     if (!VALID_OWNERS.has(owner)) {
-      throw helpers.outputError(`第${i}行分支须为 business、industry 或 quality`);
+      throw helpers.outputError(`第${i}行分支须为 business、product、industry 或 quality`);
     }
     if (title.length > 40 || question.length > 300 || metric.length > 60) {
       throw helpers.outputError(`第${i}行标题、问题、指标分别限40、300、60字`);
@@ -86,6 +86,7 @@ const COMPARABLES_SPEC: FieldSpec = {
 export const planStep: StepSlice = {
   key: "plan",
   focus: ["核实公司主营和最近披露期间", "核实与用户问题最相关的一项经营指标"],
+  followUpRule: "",
   fields: PLAN_FIELDS,
 
   buildSchema(fieldKeys) {
@@ -108,7 +109,7 @@ export const planStep: StepSlice = {
       out +=
         "另给顶层 comparables，须按业务分组（如平台/定制芯片/CPU架构/综合设计等）选 4 至 6 家（最多 8 行）有代表性的上市同业，每行是 [Yahoo 股票代码, 分组定位、核心业务重合点与可比边界（含 [plan:编号]）]。profile.peers 非空时优先参考并可主动结合网页证据补充同类型上市公司，避免仅选 1—2 家（如仅保留两家结构差异巨大的公司）导致同业中位数失真。完全无上市可比样本才返回 []。";
       out +=
-        "topics 按重要性列1至4个能改变判断的专题（优先覆盖：需求/订单兑现、全核心业务产品代际竞争力与供需护城河、利润率/现金流与资本回报）。多业务公司严禁把全部专题名额集中于单一热点概念，凡占总收入≥15%或贡献核心利润/增量的主要业务分部须纳入专题或明确交由下游核查。用户明确问的优先，否则按公司发展阶段与经营矛盾选题。每行依次为公司专题标题（≤40字）、负责分支（业务产品用 business，供需竞争用 industry，财务资本用 quality）、具体可查的问题（≤300字）、下期可核对的指标名（≤60字）、含 [plan:编号] 的事实依据。仅最后一列放引用。各行标题、问题和指标分别唯一，不按分支凑数。";
+        "topics 按重要性列1至4个能改变判断的专题（优先覆盖：商业模式与订单兑现、全核心业务产品代际竞争力、行业供需与产能护城河、利润率/现金流与资本回报）。多业务公司严禁把全部专题名额集中于单一热点概念，凡占总收入≥15%或贡献核心利润/增量的主要业务分部须纳入专题或明确交由下游核查。用户明确问的优先，否则按公司发展阶段与经营矛盾选题。每行依次为公司专题标题（≤40字）、负责分支（商业模式/订单/治理用 business，产品路线图/技术与实测对标用 product，行业空间/供需产能与估值框架用 industry，财务质量/资本回报与预测用 quality）、具体可查的问题（≤300字）、下期可核对的指标名（≤60字）、含 [plan:编号] 的事实依据。仅最后一列放引用。各行标题、问题和指标分别唯一，不按分支凑数。";
     }
     return out;
   },

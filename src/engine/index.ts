@@ -15,6 +15,15 @@ export {
   type WorkflowValuationPort,
 } from "./dag.js";
 export {
+  cleanGapText,
+  collectVerificationTargets,
+  dedupeSemanticGaps,
+  gapSimilarity,
+  gapTokens,
+  isFutureTrackingItem,
+  type VerificationTarget,
+} from "./gaps.js";
+export {
   buildAuditLines,
   type ComposeReportOptions,
   composeReport,

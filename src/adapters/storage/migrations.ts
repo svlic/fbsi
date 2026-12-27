@@ -136,6 +136,7 @@ function normalizeStep(stepKey: string, raw: unknown): StepState {
   }
   if (Array.isArray(raw.rounds)) step.rounds = raw.rounds;
   if (Array.isArray(raw.events)) step.events = raw.events;
+  if (Array.isArray(raw.advisories)) step.advisories = raw.advisories;
   if (typeof raw.requests === "number") step.requests = raw.requests;
   if (isRecord(raw.draft)) step.draft = raw.draft;
   if (Array.isArray(raw.unresolved)) step.unresolved = raw.unresolved;

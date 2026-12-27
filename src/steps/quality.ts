@@ -77,7 +77,7 @@ export const QUALITY_FIELDS: Readonly<Record<string, FieldSpec>> = {
     kind: "prose",
     name: "forecast",
     description:
-      "先构建分业务新增收入桥（凡占收入≥15%或核心增量分部的增速与毛利率假设须显式锚定 industry.roadmap 中的产品代际周期与竞品对比结论，并对主要增量业务做“出货量×扣激励净单价”单位经济性校验，受订单与供给双重约束）与3—5年三表联动预测（并列GAAP、Non-GAAP与扣SBC所有者FCF；FCF须从GAAP净利出发加回非现金项再扣营运资本与CapEx，严禁在Non-GAAP净利上重复加回SBC/摊销；全篇统一采用基准稀释股本）；多业务公司附分部估值（SOTP）区间交叉验证，严格区分实际值、基准预测与现价反推值",
+      "先构建分业务新增收入桥（凡占收入≥15%或核心增量分部的增速与毛利率假设须显式锚定 product.roadmap 中的产品代际周期与竞品对比结论，并对主要增量业务做“出货量×扣激励净单价”单位经济性校验，受订单与供给双重约束）与3—5年三表联动预测（并列GAAP、Non-GAAP与扣SBC所有者FCF；FCF须从GAAP净利出发加回非现金项再扣营运资本与CapEx，严禁在Non-GAAP净利上重复加回SBC/摊销；全篇统一采用基准稀释股本）；多业务公司附分部估值（SOTP）区间交叉验证，用自然叙述区分历史实际值、基准预测与现价反推值",
     maxChars: 900,
   },
 };
@@ -143,6 +143,8 @@ export const qualityStep: StepSlice = {
     "核对GAAP与非GAAP调节、EBIT与GAAP营业利润差额、单季与累计现金流/账龄、ROIC/资本配置与股本桥",
     "构建分业务新增收入桥与3—5年三表联动预测，用费用绝对预算检验利润率假设并校准估值参数",
   ],
+  followUpRule:
+    "仅当最新 10-Q/10-K 的 GAAP 与非 GAAP 调节表、采购承诺/租赁/担保逐年到期分布，或关键股本稀释桥仍存在公开可查缺口时，才在末尾输出 FOLLOW_UP: 具体检索问题（每次最多一项）。",
   fields: QUALITY_FIELDS,
 
   buildSchema(fieldKeys, options) {

@@ -6,7 +6,7 @@
  */
 
 import { z } from "zod";
-import { normalizeCitations } from "../shared/citations.js";
+import { normalizeCitations, stripProvenanceStampTags } from "../shared/citations.js";
 import { METHOD_NAMES } from "../shared/constants.js";
 import type {
   ConsensusSnapshot,
@@ -38,10 +38,13 @@ import {
 import { businessStep } from "./business.js";
 import { industryStep } from "./industry.js";
 import { planStep } from "./plan.js";
+import { productStep } from "./product.js";
 import { qualityStep } from "./quality.js";
 import { REVIEW_FIELDS, reviewStep, STRATEGY_MAX_CELL_CHARS } from "./review.js";
+import { verifyStep } from "./verify.js";
 
-export type StepKey = "plan" | "business" | "industry" | "quality" | "review";
+export type StepKey =
+  "plan" | "business" | "product" | "industry" | "quality" | "verify" | "review";
 
 export interface ProseFieldSpec {
   readonly kind: "prose";
@@ -166,6 +169,8 @@ export interface StepValidationContext {
 export interface StepSlice {
   readonly key: StepKey;
   readonly focus: readonly [string, string];
+  /** Step-scoped FOLLOW_UP trigger rule (prevents cross-step duplicate chasing). */
+  readonly followUpRule?: string;
   readonly fields: Readonly<Record<string, FieldSpec>>;
   buildSchema(
     fieldKeys: readonly string[],
@@ -190,8 +195,10 @@ export interface StepSlice {
 export const STEP_SPECS: Readonly<Record<StepKey, StepSlice>> = {
   plan: planStep,
   business: businessStep,
+  product: productStep,
   industry: industryStep,
   quality: qualityStep,
+  verify: verifyStep,
   review: reviewStep,
 };
 
@@ -206,8 +213,10 @@ export function getStepSpec(step: string): StepSlice {
 export const FOCUS: Readonly<Record<StepKey, readonly [string, string]>> = {
   plan: planStep.focus,
   business: businessStep.focus,
+  product: productStep.focus,
   industry: industryStep.focus,
   quality: qualityStep.focus,
+  verify: verifyStep.focus,
   review: reviewStep.focus,
 };
 
@@ -222,8 +231,10 @@ function sliceToScope(slice: StepSlice): Record<string, string | string[]> {
 export const SCOPES: Readonly<Record<StepKey, Record<string, string | string[]>>> = {
   plan: sliceToScope(planStep),
   business: sliceToScope(businessStep),
+  product: sliceToScope(productStep),
   industry: sliceToScope(industryStep),
   quality: sliceToScope(qualityStep),
+  verify: sliceToScope(verifyStep),
   review: sliceToScope(reviewStep),
 };
 
@@ -277,20 +288,20 @@ export const PROMPT_SPECS: readonly PromptSpec[] = [
     key: "rules.search",
     group: "通用规范",
     label: "原生联网搜索与追问停止条件",
-    description: "控制联网搜索笔记长度及 FOLLOW_UP 追问收敛策略（直接影响 Token 消耗）",
+    description: "控制联网搜索笔记长度及分节点 FOLLOW_UP 追问收敛策略（直接影响 Token 消耗）",
     default:
       "使用原生联网搜索。有 follow_up 时只查该子问题。否则查「{focus}」；有 assignment 时优先围绕 assignment.question 查 assignment.metric 的本期、可比期、变化原因和相反证据。" +
-      "财务与订单事实优先查原始披露（SEC 10-K/10-Q/Form 4、业绩公告、财报电话会）；产品路线图、技术架构/制程与性能/能效/TCO对比、第三方行业TAM及3/5/10年历史估值分位，须主动结合公司技术日、权威第三方技术评测、行业研究机构与金融终端公开数据，严格区分【公司披露/管理层指引/一致预期/第三方实测/媒体转述/自主估算】。同源转载不算互证。已有笔记按空行分隔，不重复搜索或抄写。" +
+      "财务与订单事实优先查原始披露（SEC 10-K/10-Q/Form 4、业绩公告、财报电话会）；产品路线图、技术架构/制程与性能/能效/TCO对比、第三方行业TAM及3/5/10年历史估值分位，须主动结合公司技术日、权威第三方技术评测、行业研究机构与金融终端公开数据，并在笔记中自然注明信息来源属性（公司披露、管理层指引、一致预期、第三方实测、媒体报道或测算推断）。同源转载不算互证。已有笔记按空行分隔，不重复搜索或抄写。" +
       "只写新增证据笔记，限1600字，不写整篇报告。保留可制表的逐项数据、期间、单位、可比基数、调节项和反证，每组数据就近附原生网页引用。" +
-      "追问触发规则（非规划阶段）：若本轮搜索后仍存在以下任一【公开可查】的关键缺口且未在 pending 中安排，必须在末尾输出 FOLLOW_UP: 具体检索问题（每次最多一项，直接写可搜关键词）：(1) 占收入≥15%的核心业务线缺少下一代产品规格或第三方竞品性能对比；(2) 同业存在被标示口径存疑的远期PE，或缺少3/5年历史估值分位；(3) 缺少最新Form 4内部人交易或主要竞品同期分部财报；(4) 缺少采购承诺/租赁/担保的逐年到期分布。规划阶段（plan）把深挖议题写入专题计划即可，不要发起 FOLLOW_UP；尚未发生的未来财季或未公开私有合同条款直接记为信息边界，不发起 FOLLOW_UP。",
+      "追问收敛规则：严禁越界追查属于其他节点的议题，也不要对尚未发生的未来财季或未公开私有合同条款发起 FOLLOW_UP（直接记为信息边界）。若本轮搜索后在当前节点职责范围内仍存在公开可查且未在 pending 中安排的关键缺口，请遵守本节点规则：{follow_up_rule}",
   },
   {
     key: "rules.format",
     group: "通用规范",
     label: "结构化 JSON 与引用规范",
-    description: "控制结构化整理输出格式、引用编号与表格写法",
+    description: "控制结构化整理输出格式、引用编号与专业研报叙事风格",
     default:
-      "只返回一个 JSON 对象，键名照抄职责。正文每个键对应一个非空字符串，段落用换行分隔。严格区分【公司披露】【管理层指引】【一致预期】【第三方实测】【媒体转述】与【自主估算】，保留反证、日期、单位、精度和口径差异；指出未核实的具体事实、置信度及其影响，不写检索过程或用户是否提问。坚持“各章单点定锚、下游只引结论”：不把上游章节已交代的完整业绩背景和基础数字反复复述 3 遍以上，表格列数据与假设对照，正文解释因果与影响，不逐行复述，不重复小标题与段首。" +
+      "只返回一个 JSON 对象，键名照抄职责。正文每个键对应一个非空字符串，段落用换行分隔。采用专业机构研报的自然叙述语言，通过精确归因动词与定语（如“据2026Q3 10-Q”、“管理层指引”、“第三方实测显示”、“据媒体报道”、“基准测算显示”）配合句末引用编号区分事实、指引、一致预期、实测与估算；严禁在段首、句首或表格单元格使用“【公司披露】”“【自主估算】”“【媒体转述】”“【第三方实测】”“【管理层指引】”“【一致预期】”等方括号重复标签。保留反证、日期、单位、精度和口径差异；指出未核实的具体事实、置信度及其影响，不写检索过程或用户是否提问。坚持“各章单点定锚、下游只引结论”：不把上游章节已交代的完整业绩背景和基础数字反复复述，表格列数据与假设对照，正文解释因果与影响，不逐行复述，不重复小标题与段首。" +
       "每项正文和每行表格在论据旁用方括号逐个标注 references 的完整键（如 [{step}:1]）或 data_sources 中的数据键（如 [profile]）。整个节点含 completed_fields 至少用一个 {step}: 网页编号。不要输出网址或笔记中的搜索标记。",
   },
   {
@@ -308,31 +319,39 @@ export const PROMPT_SPECS: readonly PromptSpec[] = [
     label: "研究主管 · 规划检索重点",
     description: "plan 节点制定研究议题与同业清单时的重点指令",
     default:
-      "核实公司主营构成（各主要业务分部收入占比）和最近披露期间（注明 10-K/10-Q 实际期末）、核实与用户问题最相关的一项经营指标。从最新披露找出会改变定价的具体争议；多业务公司严禁只聚焦单一热点概念而遗漏占收入≥15%的核心基本盘业务。按业务属性分组（如平台/定制芯片/CPU/综合设计等）核实 4 至 6 家（最多 8 家）可比上市同业（含股票代码、分组定位、业务重合点及可比边界），避免仅选 1—2 家导致同业中位数失真。本节点只负责确立研究议题与同业名单，不提前深挖应由下游分支核查的细节。",
+      "核实公司主营构成（各主要业务分部收入占比）和最近披露期间（注明 10-K/10-Q 实际期末）、核实与用户问题最相关的一项经营指标。从最新披露找出会改变定价的具体争议；多业务公司严禁只聚焦单一热点概念而遗漏占收入≥15%的核心基本盘业务。按业务属性分组（如平台/定制芯片/CPU/综合设计等）核实 4 至 6 家（最多 8 家）可比上市同业（含股票代码、分组定位、业务重合点及可比边界），避免仅选 1—2 家导致同业中位数失真。本节点只负责确立研究议题（按职责分配给 business/product/industry/quality）与同业名单，不提前深挖应由下游分支核查的细节。",
   },
   {
     key: "step.business.focus",
     group: "节点职责",
     label: "业务分析师 · 检索与写作重点",
-    description: "business 节点的检索重点、业务模式/业绩区分与中长期展望指引",
+    description: "business 节点的商业模式、大客户订单、公司治理与业绩展望指引",
     default:
-      "核查公司战略沿革/重大并购与产品迭代、分部商业模式（区分单芯片与整机/系统交付对收入、毛利率与现金占用的影响）、增长来源与管理层治理（核心团队稳定性、关键人物依赖、近8—12季指引偏差、Form 4高管内部人交易与前五大机构股东变动、薪酬KPI挂钩指标及回购抵消SBC净稀释效果）；逐户追踪核心大客户从规划、确定采购、交付、验收到收入确认与回款的时间线，核查前五大客户集中度、融资能力、供应商融资、取消条款、交叉投资与权证折扣，并评估剔除集中交付后的真实增长。",
+      "核查公司战略沿革与重大并购、分部商业模式（区分单芯片与整机/系统交付对收入、毛利率与现金占用的影响）、增长来源与管理层治理（核心团队稳定性、关键人物依赖、近8—12季指引偏差、最新 Form 4 高管内部人交易与前五大机构股东变动、薪酬KPI挂钩指标及回购抵消SBC净稀释效果）；逐户追踪核心大客户从规划、确定采购、交付、验收到收入确认与回款的时间线，核查前五大客户集中度、融资能力、供应商融资、取消条款、交叉投资与权证折扣，并评估剔除集中交付后的真实增长（产品路线图与第三方实测交由 product 节点，勿重复检索）。",
+  },
+  {
+    key: "step.product.focus",
+    group: "节点职责",
+    label: "产品分析师 · 产品矩阵与实测对标重点",
+    description: "product 节点的全核心业务产品路线图、技术壁垒与第三方竞品实测指引",
+    default:
+      "覆盖占总收入≥15%或贡献核心利润/增量的全部主要业务线（严禁只查单一热点业务而遗漏传统基本盘），结合公司技术日与权威第三方实测，核查各主线在售代与未来1—2代产品路线图、技术架构/制程节点、同负载性能/能效/总拥有成本(TCO)、生态迁移成本、平台导入与量产窗口，并与主要竞品及客户自研方案做同代对标。",
   },
   {
     key: "step.industry.focus",
     group: "节点职责",
     label: "行业分析师 · 供需竞争与选法重点",
-    description: "industry 节点的供需、竞争及估值方法选择检索指引",
+    description: "industry 节点的行业空间、供需产能瓶颈、同业估值审计与选法指引",
     default:
-      "覆盖占总收入≥15%或贡献核心增量的全部主要业务分部（严禁只查单一热点业务），结合公司技术日与权威第三方实测，核查各主线在售代与未来1—2代产品路线图、架构/制程节点、同负载性能/能效/TCO、量产窗口及与主要对手/自研方案的同代对比。分细分市场以绝对货币金额估算未来3—5年 TAM/SAM/SOM（严禁编造无量纲“2026=100”指数），扣除自研替代并反推中期市占率。系统检索 3 至 6 家署名券商的最新估值方法与假设，核查 3/5/10 年历史估值分位、分组同业（对 [peers] 中标红存疑的远期倍数须联网核实真实预期）及 SOTP/反向DCF/PEG/FCF收益率等交叉验证范式。",
+      "分细分市场以绝对货币金额估算未来3—5年 TAM/SAM/SOM（严禁编造无量纲“2026=100”指数），扣除自研替代并反推中期市占率；按季核查行业供需增速与供应链产能瓶颈。核查 3/5/10 年历史估值分位、分组同业估值特征（对 [peers] 中标示口径存疑的异常远期倍数须联网核实真实预期）、行业主流估值范式及多业务 SOTP/反向DCF/PEG/FCF收益率交叉参考（产品实测交由 product 节点，署名券商逐家目标价由 review 节点集中核查，勿重复检索）。",
   },
   {
     key: "step.industry.extra",
     group: "节点职责",
     label: "行业分析师 · 竞争与产能补充规范",
-    description: "industry 节点产品可比、存储行业口径与产能时间线约束",
+    description: "industry 节点存储行业口径与供应链产能时间线约束",
     default:
-      "按实际产品竞争与业务分组选同业，不局限于行情样本，必须覆盖全部主要业务线的下一代产品路线图与竞品对标。存储制造商须分别比较三星存储分部、SK海力士和本公司同期普通DRAM/HBM份额、认证、良率、成本、有效产能释放时间、资本强度、利润率及溢折价理由，缺项标明，不混用集团口径。" +
+      "存储制造商须分别比较三星存储分部、SK海力士和本公司同期普通DRAM/HBM份额、认证、良率、成本、有效产能释放时间、资本强度与利润率，缺项标明，不混用集团口径。" +
       "capacity 按季核对晶圆、先进封装、HBM、基板互连、整机、电力及液冷瓶颈，结合获配产能、利用率和良率测算可交付量，区分规划产能与有效供给。无对应项目返回[]。",
   },
   {
@@ -341,7 +360,15 @@ export const PROMPT_SPECS: readonly PromptSpec[] = [
     label: "财务分析师 · 财务质量与假设重点",
     description: "quality 节点的现金流拆解、资本结构与预测假设检索指引",
     default:
-      "核对最新 10-Q/10-K 原表：列出 GAAP 到非GAAP调节项（股权激励SBC、并购摊销、客户权证冲减、分部与集团费用）并解释数据商 EBIT 与 GAAP 营业利润差额；并列单季与累计持续经营 FCF 及扣 SBC 后所有者自由现金流（Owner FCF），按 DSO/DIO/DPO 拆解营运资本，核查采购承诺/租赁/担保的逐年到期表并与基准/悲观 OCF 对比覆盖能力；结合总资产完成 ROE 杜邦与 ROIC/增量ROIC 检验，确立唯一基准稀释股本桥（全篇统一）；构建分业务新增收入桥（须锚定各主线产品路线图并做量×净单价单位经济性校验）与 3—5 年三表联动预测（FCF 从 GAAP 净利出发防重复加回 SBC/摊销）及多业务 SOTP 交叉验证。",
+      "核对最新 10-Q/10-K 原表：列出 GAAP 到非GAAP调节项（股权激励SBC、并购摊销、客户权证冲减、分部与集团费用）并解释数据商 EBIT 与 GAAP 营业利润差额；并列单季与累计持续经营 FCF 及扣 SBC 后所有者自由现金流（Owner FCF），按 DSO/DIO/DPO 拆解营运资本，核查采购承诺/租赁/担保的逐年到期表并与基准/悲观 OCF 对比覆盖能力；结合总资产完成 ROE 杜邦与 ROIC/增量ROIC 检验，确立唯一基准稀释股本桥（全篇统一）；构建分业务新增收入桥（须锚定 product.roadmap 产品路线图并做量×净单价单位经济性校验）与 3—5 年三表联动预测（FCF 从 GAAP 净利出发防重复加回 SBC/摊销）及多业务 SOTP 交叉验证。",
+  },
+  {
+    key: "step.verify.focus",
+    group: "节点职责",
+    label: "核验分析师 · 缺口补查与交叉核验重点",
+    description: "verify 节点针对上游未闭环公开披露缺口与异常口径进行定向补查的指引",
+    default:
+      "仅针对 context.verification_targets 中列出的高优先级公开披露缺口与数据商口径存疑项发起精准一手查证（如 SEC 10-K/10-Q 附注到期表、Form 4 内部人交易、历史估值分位或同业真实一致预期倍数）。查到可靠一手证据则明确记录结论与影响；确属当前公开市场未披露的项则用清晰中文界定披露边界，不重复上游已完成的研究内容，不发起新的 FOLLOW_UP。",
   },
   {
     key: "step.review.focus",
@@ -349,14 +376,14 @@ export const PROMPT_SPECS: readonly PromptSpec[] = [
     label: "终审主管 · 反证与市场预期重点",
     description: "review 节点的独立复核、多机构券商覆盖与估值方法对齐指引",
     default:
-      "核查外部宏观与地缘压力测试（利率、出口限制、地缘风险、产业政策、关税汇率、能源约束）及行业反方论证（商业回报不足、资本开支见顶、客户自研、低价竞争、整机稀释利润）并量化估值损失；核对一致预期各年度样本与口径，将目标价差额拆解为盈利分歧与倍数/期限分歧；尊重节前提前收盘半日市提示（不凭全天量比误判缩量）；核查最新财报后 4 至 6 家署名券商评级、目标价、方法与假设，复核全篇股本/同业异常倍数与 SOTP 一致性，并将未来四季催化剂转化为含数据源、阈值、信号冲突处理与仓位变化的复核规则。",
+      "核查外部宏观与地缘压力测试（利率、出口限制、地缘风险、产业政策、关税汇率、能源约束）及行业反方论证（商业回报不足、资本开支见顶、客户自研、低价竞争、整机稀释利润）并量化估值损失；核对一致预期各年度样本与口径，将目标价差额拆解为盈利分歧与倍数/期限分歧；尊重节前提前收盘半日市提示（不凭全天量比误判缩量）；集中核查最新财报后 4 至 6 家署名券商评级、目标价、方法与假设，整合 verify 节点补查结论并复核全篇股本/同业异常倍数与 SOTP 一致性，将未来四季催化剂转化为含数据源、阈值、信号冲突处理与仓位变化的复核规则。",
   },
   {
     key: "step.review.strategy",
     group: "节点职责",
     label: "终审主管 · 交易情景与技术面结合规范",
     description: "控制交易情景与风险控制表格的左侧/右侧策略与技术面结合要求",
-    default: `strategy 用3至5行，严格分开【短线交易】与【长期建仓】。短线写明放量（若 prices 提示节前提前收盘半日市，须待完整交易日复核量能）、连续收盘确认、仓位分母与明确止损规则；长期保留回踩与突破两条路径，先校核技术突破位到基准目标价的剩余空间（若不足5%严禁在原目标价下建议长期追突破，须注明触发新目标价所需的EPS/倍数上修），并按 [valuation] 中的要求回报买价上限倒推回踩买点，列明仓位分母、加减仓与恶化退出条件（区分短线止损、暂停加仓与长期逻辑失效）。每格不超过${STRATEGY_MAX_CELL_CHARS}字。缺证据写观望及补证条件，不假定用户持仓。`,
+    default: `strategy 用3至5行，严格区分短线交易与长期建仓（首列直接写“短线交易（右侧）”或“长期建仓（回踩）”等自然标签，勿用方括号前缀）。短线写明放量（若 prices 提示节前提前收盘半日市，须待完整交易日复核量能）、连续收盘确认、仓位分母与明确止损规则；长期保留回踩与突破两条路径，先校核技术突破位到基准目标价的剩余空间（若不足5%严禁在原目标价下建议长期追突破，须注明触发新目标价所需的EPS/倍数上修），并按 [valuation] 中的要求回报买价上限倒推回踩买点，列明仓位分母、加减仓与恶化退出条件（区分短线止损、暂停加仓与长期逻辑失效）。每格不超过${STRATEGY_MAX_CELL_CHARS}字。缺证据写观望及补证条件，不假定用户持仓。`,
   },
   {
     key: "step.review.abstract",
@@ -589,7 +616,7 @@ export function buildInstructions(
   if (step === "industry") {
     role += p["step.industry.extra"];
   }
-  if (step === "business" || step === "industry" || step === "quality") {
+  if (step === "business" || step === "product" || step === "industry" || step === "quality") {
     role +=
       "只给经营证据、假设与传导方向，不自行给出每股估值、目标价或交易点。专题直接回答首句为简短结论。";
   }
@@ -601,7 +628,12 @@ export function buildInstructions(
     return role + formatRules(step, fields, method ?? null, p, isBrief) + tail;
   }
   const focus = p[`step.${step}.focus`] ?? FOCUS[step].join("、");
-  return `${role}\n${p["rules.search"].replaceAll("{focus}", focus)}`;
+  const slice = STEP_SPECS[step];
+  const followUpRule =
+    slice.followUpRule && slice.followUpRule.trim().length > 0
+      ? slice.followUpRule
+      : "本节点不发起 FOLLOW_UP。";
+  return `${role}\n${p["rules.search"].replaceAll("{focus}", focus).replaceAll("{follow_up_rule}", followUpRule)}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -674,7 +706,7 @@ function extractCitations(text: string): string[] {
 
 function validateCell(text: unknown, allowed: ReadonlySet<string>, where: string): string {
   try {
-    return normalizeCitations(text, allowed, where);
+    return stripProvenanceStampTags(normalizeCitations(text, allowed, where));
   } catch (err) {
     throw new OutputError(err instanceof Error ? err.message : String(err));
   }

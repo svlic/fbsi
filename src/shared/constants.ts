@@ -60,10 +60,12 @@ export const HEATMAP_HEX = ["F9C9B9", "FCE4D8", "EDF2F6", "D0EEE6", "99DACA"] as
 
 export const DEFAULT_SEARCH_BUDGETS = {
   plan: 2,
-  business: 4,
-  industry: 5,
-  quality: 5,
-  review: 4,
+  business: 3,
+  product: 3,
+  industry: 3,
+  quality: 4,
+  verify: 2,
+  review: 3,
 } as const;
 
 export type SearchStepKey = keyof typeof DEFAULT_SEARCH_BUDGETS;
@@ -161,7 +163,9 @@ export const OPTIONAL_SOURCES: readonly SourceKey[] = ["peers", "consensus"];
 export const ROLES = {
   lead: "研究主管",
   fundamental: "公司与行业分析师",
+  product: "产品与技术分析师",
   finance: "财务估值分析师",
+  verifier: "核验分析师",
   tool: "计算工具",
 } as const;
 
@@ -191,9 +195,11 @@ export interface PipelineStepSpec {
     | "prices"
     | "consensus"
     | "business"
+    | "product"
     | "industry"
     | "quality"
     | "valuation"
+    | "verify"
     | "review"
     | "report";
   readonly title: string;
@@ -208,10 +214,11 @@ export const PIPELINE_SPECS: readonly PipelineStepSpec[] = [
   { key: "peers", title: `采集${SOURCES.peers}`, actor: "tool", deps: ["plan"] },
   { key: "prices", title: `采集${SOURCES.prices}`, actor: "tool", deps: ["plan"] },
   { key: "consensus", title: `采集${SOURCES.consensus}`, actor: "tool", deps: ["plan"] },
-  { key: "business", title: "分析商业模式与事件", actor: "fundamental", deps: ["financials"] },
+  { key: "business", title: "分析商业模式与治理", actor: "fundamental", deps: ["financials"] },
+  { key: "product", title: "分析产品矩阵与竞争力", actor: "product", deps: ["financials"] },
   {
     key: "industry",
-    title: "比较行业与选择估值方法",
+    title: "评估行业供需与估值方法",
     actor: "fundamental",
     deps: ["peers", "financials", "prices", "consensus"],
   },
@@ -219,14 +226,20 @@ export const PIPELINE_SPECS: readonly PipelineStepSpec[] = [
     key: "quality",
     title: "评估财务质量与预测假设",
     actor: "finance",
-    deps: ["business", "industry", "consensus", "prices"],
+    deps: ["business", "product", "industry", "consensus", "prices"],
   },
   { key: "valuation", title: "计算估值与隐含预期", actor: "tool", deps: ["quality"] },
+  {
+    key: "verify",
+    title: "补查缺口与交叉核验",
+    actor: "verifier",
+    deps: ["business", "product", "industry", "quality", "valuation"],
+  },
   {
     key: "review",
     title: "审查反证与投资判断",
     actor: "lead",
-    deps: ["business", "industry", "valuation"],
+    deps: ["business", "product", "industry", "valuation", "verify"],
   },
   { key: "report", title: "核对数字并编制报告", actor: "tool", deps: ["review"] },
 ] as const;

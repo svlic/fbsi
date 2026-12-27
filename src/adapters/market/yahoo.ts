@@ -1517,11 +1517,15 @@ export function createMarketDataAdapter(deps: MarketDataAdapterDeps = {}): Marke
     }
 
     const warnings: string[] = [];
+    const advisories: string[] = [];
     if (!result.currency) {
       warnings.push("行情币种缺失。");
     }
     if (partial) {
       warnings.push("已剔除日期异常、重复或未确认收盘的日线。");
+    }
+    if (result.early_close_note) {
+      advisories.push(result.early_close_note);
     }
     const maxByDay = sortedDays[sortedDays.length - 1];
     const gaps = new Set<string>();
@@ -1545,6 +1549,9 @@ export function createMarketDataAdapter(deps: MarketDataAdapterDeps = {}): Marke
     if (warnings.length > 0) {
       result.warning = warnings.join("");
     }
+    if (advisories.length > 0) {
+      result.advisories = advisories;
+    }
     return result;
   }
 
@@ -1557,7 +1564,10 @@ export function createMarketDataAdapter(deps: MarketDataAdapterDeps = {}): Marke
       "本财年预期 EPS": safeFloat(info.epsCurrentYear),
       "远期 EPS": safeFloat(info.forwardEps),
     };
-    const incomplete = Object.values(metrics).some((v) => v === null);
+    const missingKeys = Object.entries(metrics)
+      .filter(([, v]) => v === null)
+      .map(([k]) => k);
+    const incomplete = missingKeys.length > 0;
     if (incomplete) {
       evictInfo(symbol);
     }
@@ -1575,8 +1585,16 @@ export function createMarketDataAdapter(deps: MarketDataAdapterDeps = {}): Marke
       date: clock.today(),
       ...metrics,
     };
+    const hasUsableCore =
+      estimates.length > 0 && (metrics.平均目标价 !== null || metrics["远期 EPS"] !== null);
     if (incomplete) {
-      result.warning = "市场预期不完整，未用自主预测补齐。";
+      if (hasUsableCore) {
+        result.advisories = [
+          `市场一致预期部分摘要字段缺失（${missingKeys.join("、")}），已保留年度一致预期明细。`,
+        ];
+      } else {
+        result.warning = "市场预期不完整，未用自主预测补齐。";
+      }
     }
     if (estimates.length > 0) {
       result.estimates = estimates;
@@ -1599,12 +1617,14 @@ export function createMarketDataAdapter(deps: MarketDataAdapterDeps = {}): Marke
       multiples: {},
     };
 
-    const failures: string[] = [];
+    const fetchFailures: string[] = [];
+    const advisories: string[] = [];
+
     for (let i = 0; i < codes.length; i++) {
       const peerCode = codes[i];
       const outcome = settled[i];
       if (outcome.status !== "fulfilled" || !isRecord(outcome.value)) {
-        failures.push(`${peerCode} 行情获取失败`);
+        fetchFailures.push(`${peerCode} 行情获取失败`);
         continue;
       }
       const quote = outcome.value;
@@ -1615,12 +1635,12 @@ export function createMarketDataAdapter(deps: MarketDataAdapterDeps = {}): Marke
         evictInfo(peerCode);
       }
       if (stamp === null) {
-        failures.push(`${peerCode} 缺少有效行情日期`);
+        fetchFailures.push(`${peerCode} 缺少有效行情日期`);
         continue;
       }
       const ratios = extractRatios(quote);
       if (Object.keys(ratios).length === 0 && trailing === "暂无" && forward === "暂无") {
-        failures.push(`${peerCode} 滚动和预期市盈率均缺失`);
+        fetchFailures.push(`${peerCode} 滚动和预期市盈率均缺失`);
         continue;
       }
       const quoteDate = toZonedParts(stamp, CN_FIXED_TZ).isoDate;
@@ -1635,9 +1655,9 @@ export function createMarketDataAdapter(deps: MarketDataAdapterDeps = {}): Marke
         metricBits.push(`ROE ${(ratios.roe * 100).toFixed(1)}%`);
       }
       const fundSuffix = metricBits.length > 0 ? `（${metricBits.join("，")}）` : "";
-      const anomalyTag = ratios.anomaly_note ? `【口径存疑：${ratios.anomaly_note}】` : "";
+      const anomalyTag = ratios.anomaly_note ? `（口径存疑：${ratios.anomaly_note}）` : "";
       if (ratios.anomaly_note) {
-        failures.push(`${peerCode} ${ratios.anomaly_note}`);
+        advisories.push(`${peerCode}：${ratios.anomaly_note}`);
       }
       result[peerCode] =
         `${quoteDate} · 滚动市盈率 ${trailing}，预期市盈率 ${forward}${fundSuffix}${anomalyTag}`;
@@ -1646,8 +1666,11 @@ export function createMarketDataAdapter(deps: MarketDataAdapterDeps = {}): Marke
       }
     }
 
-    if (failures.length > 0) {
-      result.warning = `${failures.join("；")}。`;
+    if (fetchFailures.length > 0) {
+      result.warning = `${fetchFailures.join("；")}。`;
+    }
+    if (advisories.length > 0) {
+      result.advisories = advisories;
     }
     return structuredClone(result);
   }

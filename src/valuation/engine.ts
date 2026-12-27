@@ -354,7 +354,7 @@ function appendAccountingAndCapitalNotes(
     checkDivergence("最新年报", latestA),
   ].filter((x): x is string => Boolean(x));
   if (divParts.length > 0) {
-    notes.push(`【利润口径差异】${divParts.join("；")}。`);
+    notes.push(`利润口径差异：${divParts.join("；")}。`);
   }
 
   // 2. Capital return reference (ROE / DuPont 3-factor / pre-tax ROIC / working capital days)
@@ -384,7 +384,7 @@ function appendAccountingAndCapitalNotes(
         }
       }
       notes.push(
-        `【资本回报参考】${parts.join("，")}（基于期末资产负债表静态口径，须结合增量资本回报与资本成本对照）。`,
+        `资本回报参考：${parts.join("，")}（基于期末资产负债表静态口径，须结合增量资本回报与资本成本对照）。`,
       );
     }
 
@@ -405,7 +405,7 @@ function appendAccountingAndCapitalNotes(
     }
     if (wcParts.length > 0 && (rec !== null || pay !== null)) {
       notes.push(
-        `【营运资本基准】最新财年（${latestA.year}）期末静态周转：${wcParts.join("，")}（用于校验预测期营运资本联动假设）。`,
+        `营运资本基准：最新财年（${latestA.year}）期末静态周转：${wcParts.join("，")}（用于校验预测期营运资本联动假设）。`,
       );
     }
   }
@@ -486,6 +486,7 @@ export function calculate(
   }
 
   const warnings: string[] = [];
+  const advisories: string[] = [];
   let cycleOutput: CycleOutput | undefined;
   let dcfLatestQ: FinancialRow | undefined;
   let asOf = row.year;
@@ -609,6 +610,7 @@ export function calculate(
         summary,
         notes,
         warnings,
+        advisories,
       );
       if (fwd) {
         asOf = fwd.asOf;
@@ -793,6 +795,9 @@ export function calculate(
   }
   if (warnings.length > 0) {
     result.warning = warnings.join("");
+  }
+  if (advisories.length > 0) {
+    result.advisories = advisories;
   }
   return result;
 }

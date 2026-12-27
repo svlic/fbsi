@@ -194,6 +194,15 @@ class Semaphore {
     const next = this.queue.shift();
     if (next) next();
   }
+
+  async run<T>(fn: () => Promise<T>): Promise<T> {
+    await this.acquire();
+    try {
+      return await fn();
+    } finally {
+      this.release();
+    }
+  }
 }
 
 async function withTimeout<T>(
@@ -281,6 +290,7 @@ export async function runWorkflow(
   };
 
   const semaphore = new Semaphore(concurrency);
+  const schedule = <T>(fn: () => Promise<T>): Promise<T> => semaphore.run(fn);
   job.status = "Running";
   job.end = null;
   await save(job);
@@ -310,11 +320,13 @@ export async function runWorkflow(
         const plan = d.plan as { comparables?: Record<string, string> } | undefined;
         const selection =
           k === "peers" && plan?.comparables ? Object.keys(plan.comparables) : undefined;
-        const res = await withTimeout(
-          fetchMarketKind(ports.market, k as MarketDataKind, job.symbol, selection),
-          timeoutSec * 1000,
-          ports.clock,
-          signal,
+        const res = await schedule(() =>
+          withTimeout(
+            fetchMarketKind(ports.market, k as MarketDataKind, job.symbol, selection),
+            timeoutSec * 1000,
+            ports.clock,
+            signal,
+          ),
         );
         appendTrace(job, {
           timestamp: ports.clock.nowIso(),
@@ -364,91 +376,93 @@ export async function runWorkflow(
         apiKey,
         { llm: ports.llm, clock: ports.clock, valuation: valHooks },
         save,
-        { signal, maxRequests: options?.maxRequests },
+        { signal, maxRequests: options?.maxRequests, schedule },
       );
     };
 
-    await semaphore.acquire();
-    try {
+    if (signal?.aborted) {
+      throw signal.reason ?? new DOMException("Aborted", "AbortError");
+    }
+    s.start = ports.clock.nowIso();
+    const retries = SOURCE_KEYS.has(k) ? sourceRetries : 0;
+
+    for (let n = 0; n <= retries; n++) {
       if (signal?.aborted) {
         throw signal.reason ?? new DOMException("Aborted", "AbortError");
       }
-      s.start = ports.clock.nowIso();
-      const retries = SOURCE_KEYS.has(k) ? sourceRetries : 0;
+      s.status = n === 0 ? "Running" : "Retrying";
+      s.attempts += 1;
+      await save(job);
 
-      for (let n = 0; n <= retries; n++) {
-        if (signal?.aborted) {
-          throw signal.reason ?? new DOMException("Aborted", "AbortError");
-        }
-        s.status = n === 0 ? "Running" : "Retrying";
-        s.attempts += 1;
-        await save(job);
-
-        if (n > 0) {
-          await ports.clock.sleep(2 ** (n - 1) * 1000, signal);
-        }
-
-        let result: Record<string, unknown>;
-        try {
-          result = await perform();
-          if (SOURCE_KEYS.has(k)) {
-            checkSnapshot(k, result);
-          }
-          assertJsonSafe(result);
-          JSON.stringify(result);
-        } catch (exc) {
-          if (isAbortError(exc, signal)) {
-            throw exc;
-          }
-
-          let error =
-            k === "valuation"
-              ? "估值计算失败，请核对财报、行情和假设"
-              : k === "report"
-                ? "报告编制或估值复核失败，未发布本次结果"
-                : "数据缺失或返回格式异常";
-
-          if (exc instanceof ResearchError) {
-            error = exc.message;
-          } else if (
-            exc instanceof LlmTransportError &&
-            (exc.code === "read_timeout" || exc.code === "deadline")
-          ) {
-            error = "请求超时";
-          } else if (exc instanceof LlmHttpError) {
-            error = `服务返回 HTTP ${exc.status}`;
-          } else if (exc instanceof LlmTransportError) {
-            error = "无法连接服务";
-          }
-
-          s.error = error;
-          if (n < retries && !(exc instanceof ResearchError)) {
-            continue;
-          }
-          if (!OPTIONAL_SET.has(k)) {
-            s.status = "Failed";
-            s.end = ports.clock.nowIso();
-            await save(job);
-            return;
-          }
-          result = { warning: error, source: "未获取", date: ports.clock.today() };
-        }
-
-        if (!result.warning) {
-          delete s.error;
-        }
-        if (SOURCE_KEYS.has(k) && typeof result.source === "string") {
-          s.sources = [result.source];
-        }
-        delete s.draft;
-        s.status = result.warning ? "Partial" : "Completed";
-        s.end = ports.clock.nowIso();
-        s.result = result;
-        await save(job);
-        return;
+      if (n > 0) {
+        await ports.clock.sleep(2 ** (n - 1) * 1000, signal);
       }
-    } finally {
-      semaphore.release();
+
+      let result: Record<string, unknown>;
+      try {
+        result = await perform();
+        if (SOURCE_KEYS.has(k)) {
+          checkSnapshot(k, result);
+        }
+        assertJsonSafe(result);
+        JSON.stringify(result);
+      } catch (exc) {
+        if (isAbortError(exc, signal)) {
+          throw exc;
+        }
+
+        let error =
+          k === "valuation"
+            ? "估值计算失败，请核对财报、行情和假设"
+            : k === "report"
+              ? "报告编制或估值复核失败，未发布本次结果"
+              : "数据缺失或返回格式异常";
+
+        if (exc instanceof ResearchError) {
+          error = exc.message;
+        } else if (
+          exc instanceof LlmTransportError &&
+          (exc.code === "read_timeout" || exc.code === "deadline")
+        ) {
+          error = "请求超时";
+        } else if (exc instanceof LlmHttpError) {
+          error = `服务返回 HTTP ${exc.status}`;
+        } else if (exc instanceof LlmTransportError) {
+          error = "无法连接服务";
+        }
+
+        s.error = error;
+        if (n < retries && !(exc instanceof ResearchError)) {
+          continue;
+        }
+        if (!OPTIONAL_SET.has(k)) {
+          s.status = "Failed";
+          s.end = ports.clock.nowIso();
+          await save(job);
+          return;
+        }
+        result = { warning: error, source: "未获取", date: ports.clock.today() };
+      }
+
+      if (!result.warning) {
+        delete s.error;
+      }
+      if (Array.isArray(result.advisories) && result.advisories.length > 0) {
+        s.advisories = result.advisories.filter(
+          (x): x is string => typeof x === "string" && x.trim().length > 0,
+        );
+      } else {
+        delete s.advisories;
+      }
+      if (SOURCE_KEYS.has(k) && typeof result.source === "string") {
+        s.sources = [result.source];
+      }
+      delete s.draft;
+      s.status = result.warning ? "Partial" : "Completed";
+      s.end = ports.clock.nowIso();
+      s.result = result;
+      await save(job);
+      return;
     }
   };
 

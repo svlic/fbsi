@@ -1,10 +1,10 @@
 # FBSI（FBSuperintelligence）· 股票深度研究
 
-FBSI（FBSuperintelligence）是一套基于全栈 TypeScript（Node.js 22 + Hono + Preact + 内置 `node:sqlite`）构建的多智能体股票深度研究与估值工作台。输入证券代码或公司名（支持中英文别名及多行研究问题），系统自动调度 12 节点研究 DAG，结合行情/财报事实、联网检索与程序化估值复算生成结构化研究报告，并完整保存每次研究的独立版本。
+FBSI（FBSuperintelligence）是一套基于全栈 TypeScript（Node.js 22 + Hono + Preact + 内置 `node:sqlite`）构建的多智能体股票深度研究与估值工作台。输入证券代码或公司名（支持中英文别名及多行研究问题），系统自动调度 14 节点并发研究 DAG（涵盖规划、数据采集、商业模式/产品竞争力/行业供需三路并行深研、财务估值、条件触发缺口补查核验与终审），结合行情/财报事实、联网检索与程序化估值复算生成结构化研究报告，并完整保存每次研究的独立版本。
 
 > **免责声明**：本工具及生成报告仅供研究参考，不构成任何投资建议或买卖依据。
 
-报告开篇先给出现价判断、情景化仓位动作与失效条件；专题结论融入业务、行业与财务章节，随后对照估值敏感性、市场一致预期、量价走势及未来四个季度的验证催化剂；研究任务、待核实问题、历史财务、计算口径与引用来源完整保留在附录中。系统 100% 向后兼容既有 `research.db` SQLite 数据库中的历史任务、设置与 Prompt 覆盖。
+报告开篇先给出现价判断、情景化仓位动作与失效条件；专题结论分别融入业务模式、产品矩阵与技术竞争力、行业供需及财务质量章节，随后对照估值敏感性、市场一致预期、量价走势及未来四个季度的验证催化剂；研究任务、缺口补查闭环记录、公开披露边界、历史财务、计算口径与引用来源完整保留在附录中。系统 100% 向后兼容既有 `research.db` SQLite 数据库中的历史任务、设置与 Prompt 覆盖。
 
 ---
 
@@ -45,11 +45,13 @@ docker compose -f compose.yaml up -d --build --pull never
 
 ### 2. 在线 Prompt 覆盖
 
-- 可在设置页（对应 `/api/prompts` 接口）在线查看和覆写 24 项角色规则、研究焦点与估值方法提示词，支持单项重置与全部恢复默认；留空或恢复默认文本会自动清除覆盖项。
+- 可在设置页（对应 `/api/prompts` 接口）在线查看和覆写 28 项角色规则、研究焦点与估值方法提示词，支持单项重置与全部恢复默认；留空或恢复默认文本会自动清除覆盖项。
 
-### 3. 超时控制、拆解与断点续跑
+### 3. 超时控制、并发调度与断点续跑
 
-- 每个研究节点按各自搜索配额（可在设置中调整 `search_budgets` 与拆解深度 `max_depth`）独立发起原生 `web_search` 与结构化整理，单次请求默认超时 300 秒，遵循 `Retry-After` 退避并在超时或上下文受限时自动缩小核查范围或分组整理字段。
+- 每个研究节点按各自搜索配额（可在设置中调整 `search_budgets` 与拆解深度 `max_depth`）独立发起原生 `web_search` 与结构化整理；节点内同层独立搜索单元在全局并发信号量下并行执行，追问规则按节点职责严格隔离，避免跨节点重复检索。
+- `verify` 缺口补查节点在估值后、终审前条件触发：若上游无未闭环公开披露缺口则零开销直通；存在高优先级公开缺口或同业口径疑点时定向补查并回传终审节点。
+- **口径提示与降级状态分离**：数据商口径异常（如同业异常远期倍数、提前收盘半日市等）通过 `advisories` 通道透明披露并交由下游核查，不再误将正常完成的节点或整份任务标为 `Partial`（部分成功）；`Partial` 严格保留给真实的数据采集失败或计算降级。
 - **同步模式**（默认 `store: false`）与 **后台生成模式**（`background: true, store: true`）均受支持：后台模式下取得 `response_id` 会立即持久化到 SQLite；刷新上游步骤时若检测到下游存在未取回的 `response_id`，接口返回 `HTTP 409` 予以保护，避免重复计费或状态覆盖。
 - 实时进度通过 SSE（`/api/jobs/:id/events`，15 秒心跳）推送；关闭标签页不会中断后台任务。任务中断或部分完成（`Partial`）后可在历史记录中一键恢复，并在新报告生成前继续查阅/导出刷新前的 `previous_report`（`?previous=true`）。
 - **硬性证据门禁**：若接口拒绝请求、没有已完成的 `web_search_call` 或缺少有效 `url_citation`，研究将直接失败而不会退回离线臆测。
@@ -116,15 +118,15 @@ pnpm replay <trace.json> --from valuation --export docx --out /tmp/report.docx
 
 ```text
 src/
-├── shared/       # 强类型 Zod 契约 (ReportDoc/JobRecord/Settings)、品牌常量、引用解析、热力图与纯矢量 SVG 图表引擎
+├── shared/       # 强类型 Zod 契约 (ReportDoc/JobRecord/Settings)、品牌常量、引用解析与去标签清洗、热力图与纯矢量 SVG 图表引擎
 ├── ports/        # 显式依赖端口接口 (StorePort, MarketDataPort, LlmPort, ClockPort) 与结构化错误类型
 ├── adapters/
 │   ├── llm/      # OpenAI /responses 适配器（原生 web_search、Strict JSON Schema 自动降级、后台轮询、Retry-After）
-│   ├── market/   # Yahoo Finance (yahoo-finance2) + SEC Companyfacts 财报/行情/同业抓取与代码归一化
+│   ├── market/   # Yahoo Finance (yahoo-finance2) + SEC Companyfacts 财报/行情/同业抓取（区分 warning 与 advisories）
 │   └── storage/  # Node 22 原生 node:sqlite 持久化、0600 权限收敛与 v1→v2 历史记录无损迁移
-├── valuation/    # 纯函数确定性估值引擎（5 年固定增速 DCF、产品周期 DCF、同业相对倍数 PE/PB/EV-EBITDA/EV-Sales、敏感性表）
-├── steps/        # 5 个研究角色定义（plan/business/industry/quality/review）、24 项 Prompt 模板与字段/引用边界校验
-├── engine/       # 12 节点并发 DAG 调度器、断点续跑与拆解执行器、ReportDoc v2 编译器、TraceBundle 脱敏提取
+├── valuation/    # 纯函数确定性估值引擎（5 年固定增速 DCF、产品周期 DCF、同业与远期相对倍数、敏感性表）
+├── steps/        # 7 个研究角色定义（plan/business/product/industry/quality/verify/review）、28 项 Prompt 模板与分节点追问边界
+├── engine/       # 14 节点并发 DAG 调度器、细粒度并发信号量与节点内搜索波次并行、语义缺口去重与核验直通、ReportDoc v2 编译器、TraceBundle 脱敏提取
 ├── exporters/    # 独立 HTML（内联 SVG + print CSS）、可编辑 DOCX（resvg-wasm + 内置 CJK 字体）、Markdown 导出器
 ├── server/       # Hono HTTP/SSE API 服务端（app.ts）与生产组合根（main.ts）
 ├── web/          # Preact + TSX 轻量 SPA（首页搜索、实时 DAG 任务页、专题报告阅读器、历史版本、设置与 Prompt 管理）

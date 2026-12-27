@@ -1,6 +1,7 @@
 export { BUSINESS_FIELDS, businessStep, FINDINGS_COLUMNS } from "./business.js";
 export { INDUSTRY_FIELDS, industryStep, METHOD_RATIONALE_SPEC } from "./industry.js";
 export { normalizeTicker, PLAN_FIELDS, type PlanTopic, planStep } from "./plan.js";
+export { PRODUCT_FIELDS, productStep } from "./product.js";
 export { QUALITY_FIELDS, qualityStep } from "./quality.js";
 export {
   buildInstructions,
@@ -38,3 +39,4 @@ export {
   validateStepOutput,
 } from "./registry.js";
 export { REVIEW_FIELDS, reviewStep, STRATEGY_MAX_CELL_CHARS } from "./review.js";
+export { VERIFY_FIELDS, verifyStep } from "./verify.js";

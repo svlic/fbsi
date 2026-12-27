@@ -129,7 +129,15 @@ const DEFAULT_CFG: Settings = {
   retries: 1,
   background: false,
   max_depth: 1,
-  search_budgets: { plan: 2, business: 3, industry: 3, quality: 4, review: 3 },
+  search_budgets: {
+    plan: 2,
+    business: 3,
+    product: 3,
+    industry: 3,
+    quality: 4,
+    verify: 2,
+    review: 3,
+  },
   include_candles: false,
 };
 
@@ -209,7 +217,7 @@ function buildValidStepPayload(
   if ("cycles" in fields) {
     result.cycles = [];
   }
-  if ("competition" in fields) {
+  if ("industry" in fields) {
     result.method = "dcf";
     result.method_rationale = "盈利稳定现金流清晰，适用五年DCF。[industry:1]";
   }
@@ -285,8 +293,8 @@ function createStepLlm(seen?: LlmRequest[]): LlmPort {
 }
 
 describe("Prompt registry & vertical step slices", () => {
-  it("preserves all 24 golden PROMPT_SPECS keys and adds method.forward_pe & method.forward_ev_sales (total 26)", () => {
-    expect(PROMPT_SPECS).toHaveLength(26);
+  it("preserves all 24 golden PROMPT_SPECS keys and adds forward multiples + product/verify focuses (total 28)", () => {
+    expect(PROMPT_SPECS).toHaveLength(28);
     const actualByKey = new Map(PROMPT_SPECS.map((s) => [s.key, s]));
     for (const golden of PROMPTS_GOLDEN.PROMPT_SPECS) {
       const actual = actualByKey.get(golden.key);
@@ -297,6 +305,8 @@ describe("Prompt registry & vertical step slices", () => {
     expect(actualByKey.get("step.review.strategy")?.default).toContain("每格不超过100字");
     expect(actualByKey.get("method.forward_pe")?.group).toBe("估值方法");
     expect(actualByKey.get("method.forward_ev_sales")?.group).toBe("估值方法");
+    expect(actualByKey.get("step.product.focus")?.group).toBe("节点职责");
+    expect(actualByKey.get("step.verify.focus")?.group).toBe("节点职责");
   });
 
   it("validates, resolves, and lists prompt overrides cleanly", () => {
@@ -320,7 +330,7 @@ describe("Prompt registry & vertical step slices", () => {
     expect(items.find((x) => x.key === "rules.shared")?.customized).toBe(false);
   });
 
-  it("builds OpenAI-strict JSON schemas via Zod v4 for all 5 steps", () => {
+  it("builds OpenAI-strict JSON schemas via Zod v4 for all 7 steps", () => {
     for (const step of Object.keys(STEP_SPECS) as StepKey[]) {
       const keys = Object.keys(SCOPES[step]);
       const { schemaName, jsonSchema } = buildStepJsonSchema(step, keys, {
@@ -356,13 +366,13 @@ describe("Prompt registry & vertical step slices", () => {
       validateStepOutput(
         "industry",
         JSON.stringify({
-          competition: "竞争壁垒强 [industry:1]",
+          industry: "行业空间稳步扩张 [industry:1]",
           method: "dcf",
           method_rationale: longRationale,
         }),
         data,
         refs,
-        { competition: SCOPES.industry.competition! },
+        { industry: SCOPES.industry.industry! },
       ),
     ).toThrow(/600字内/);
 
@@ -370,14 +380,14 @@ describe("Prompt registry & vertical step slices", () => {
     const ok = validateStepOutput(
       "industry",
       JSON.stringify({
-        competition: "竞争壁垒强 [industry:1]",
+        industry: "行业空间稳步扩张 [industry:1]",
         method: "dcf",
         method_rationale:
           "综合券商方法评估与同业行业惯例，盈利稳定且现金流清晰，采用五年DCF。[industry:1]",
       }),
       data,
       refs,
-      { competition: SCOPES.industry.competition! },
+      { industry: SCOPES.industry.industry! },
     );
     expect(ok.method).toBe("dcf");
     expect(ok.method_rationale).toContain("五年DCF");
@@ -741,7 +751,7 @@ describe("12-node DAG executor", () => {
 
     expect(job.status).toBe("Completed");
     expect(job.previous_report).toBeUndefined();
-    expect(ancestors(job.steps, "report").size).toBe(11);
+    expect(ancestors(job.steps, "report").size).toBe(13);
     const report = job.steps.report!.result as unknown as ReportDoc;
     expect(report.schemaVersion).toBe(2);
     expect(report.sections[0]!.kind).toBe("summary");
@@ -1040,26 +1050,16 @@ describe("Broker & Peer-Aligned Valuation Selection Workflow", () => {
         return {
           text: JSON.stringify({
             industry: "服务器需求回暖 [industry:1]",
-            competition: "面临AMD竞争 [industry:1]",
-            roadmap: [
-              [
-                "服务器CPU",
-                "Turin(Zen5) -> Venice(Zen6, 2nm) [industry:1]",
-                "能效与核心密度领先同期竞品 [industry:1]",
-                "2026H2-2027放量支撑份额提升",
-              ],
-            ],
-            comparison: [["AMD", "数据中心高增 [industry:1]", "含GPU差异"]],
             balance: [],
             capacity: [],
             method_benchmark: [
-              ["摩根士丹利", "FY27E 38x PE [industry:1]", "反映复苏但倍数偏高", "借鉴远期PE框架"],
-              ["行业同业(IDM/CPU)", "远期PE与EV/Sales [peers]", "适配重资本转型期", "作为基准锚点"],
+              ["行业主流范式", "远期PE与EV/Sales [industry:1]", "适配重资本转型期", "作为基准锚点"],
+              ["行业同业(IDM/CPU)", "远期PE与EV/Sales [peers]", "剔除异常样本后可比", "交叉验证"],
             ],
             findings: [],
             method: "forward_pe",
             method_rationale:
-              "综合摩根士丹利、摩根大通等券商均采用远期PE并结合半导体同业AMD/TXN普遍以远期PE定价，因公司处于转型期滚动利润失真，选用forward_pe优于静态DCF。[industry:1][peers]",
+              "综合行业主流范式与半导体同业AMD/TXN普遍以远期PE定价，因公司处于转型期滚动利润失真，选用forward_pe优于静态DCF。[industry:1][peers]",
           }),
           calls: [],
           links: {},
@@ -1069,11 +1069,8 @@ describe("Broker & Peer-Aligned Valuation Selection Workflow", () => {
     const indRes = await analyzeStep("industry", job, data, "k", { llm, clock }, () => {});
     expect(indRes.method).toBe("forward_pe");
     expect(
-      seenSearchPrompts.some((s) => s.includes("署名券商") && s.includes("常用主流估值方法")),
+      seenSearchPrompts.some((s) => s.includes("行业主流估值范式") && s.includes("历史估值分位")),
     ).toBe(true);
-    expect(seenSearchPrompts.some((s) => s.includes("产品路线图") && s.includes("≥15%"))).toBe(
-      true,
-    );
 
     // Verify quality step validates ForwardMultipleAssumptionsSchema
     const qualData = { ...data, industry: indRes };

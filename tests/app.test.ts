@@ -161,7 +161,7 @@ function buildStepPayload(step: StepKey): Record<string, unknown> {
   if ("cycles" in scope) {
     out.cycles = [];
   }
-  if ("competition" in scope) {
+  if ("industry" in scope) {
     out.method = "dcf";
     out.method_rationale = "自由现金流稳定，采用五年 DCF [industry:1]";
   }
@@ -332,7 +332,7 @@ describe("FBSI Hono API", () => {
     const promptsJson = (await promptsRes.json()) as {
       items: Array<{ key: string; customized: boolean; value: string }>;
     };
-    expect(promptsJson.items.length).toBe(26);
+    expect(promptsJson.items.length).toBe(28);
 
     const updatedPrompts = await app.request("/api/prompts", {
       method: "PUT",
@@ -776,7 +776,7 @@ describe("FBSI Hono API", () => {
     const { job: completed } = await readFinalSseJob(app, legacyId);
     expect(completed.status).toBe("Completed");
     expect("news" in completed.steps).toBe(false);
-    expect(Object.keys(completed.steps).length).toBe(12);
+    expect(Object.keys(completed.steps).length).toBe(14);
 
     // Verify SSE ping heartbeat on an active job that hasn't emitted yet
     const pingJobId = "cccccccccccccccccccccccccccccccc";

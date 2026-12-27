@@ -380,6 +380,18 @@ export function TaskPage({ initialJob, autoRedirect, onRefreshRoute, onNotice }:
         </p>
         {s.deps.length > 0 && <div>依赖：{s.deps.map((d) => steps[d]?.title ?? d).join("、")}</div>}
         {s.sources && s.sources.length > 0 && <p>{s.sources.join("；")}</p>}
+        {s.advisories && s.advisories.length > 0 && (
+          <div class="advisories">
+            <b>数据口径提示</b>
+            <ul>
+              {s.advisories.map((note, ai) => (
+                <li key={ai}>
+                  <small>{note}</small>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {s.error && <p class="error">{s.error}</p>}
         {canRetryStep && (
           <button
