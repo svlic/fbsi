@@ -70,6 +70,7 @@ export type ForwardMethodKey = "forward_pe" | "forward_ev_sales";
 export interface ForwardInputEntry {
   peerSample: Record<string, number>;
   peerBasis: "forward" | "trailing";
+  anomalousPeers?: Record<string, string>;
   consensusEstimates: ConsensusEstimate[];
   consensusTargetPrice: number | null;
   net_debt: number;
@@ -97,7 +98,9 @@ export interface ForwardMultipleComputation {
   key: ForwardMethodKey;
   entry: ForwardInputEntry;
   assumptions: ForwardMultipleAssumptions;
+  effectiveShares: number;
   peerMedian: number | null;
+  cleanPeerMedian: number | null;
   smallPeerSample: boolean;
   discountYears: number;
   discountRate: number;
@@ -496,9 +499,14 @@ export function forwardRelativeInputs(
   const collectPeerMultiples = (
     primaryField: "forward_pe" | "forward_ev_sales",
     fallbackField: "pe" | "ev_sales",
-  ): { sample: Record<string, number>; basis: "forward" | "trailing" } => {
+  ): {
+    sample: Record<string, number>;
+    basis: "forward" | "trailing";
+    anomalous: Record<string, string>;
+  } => {
     const primary: Record<string, number> = {};
     const fallback: Record<string, number> = {};
+    const anomalous: Record<string, string> = {};
     if (multiples && typeof multiples === "object") {
       for (const [code, m] of Object.entries(multiples)) {
         if (!m || typeof m !== "object") continue;
@@ -510,15 +518,24 @@ export function forwardRelativeInputs(
           }
         }
         const pv = toNumber(m[primaryField]);
-        if (pv !== null && pv > 0) primary[code] = pv;
+        if (pv !== null && pv > 0) {
+          primary[code] = pv;
+          if (
+            primaryField === "forward_pe" &&
+            typeof m.anomaly_note === "string" &&
+            m.anomaly_note
+          ) {
+            anomalous[code] = m.anomaly_note;
+          }
+        }
         const fv = toNumber(m[fallbackField]);
         if (fv !== null && fv > 0) fallback[code] = fv;
       }
     }
     if (Object.keys(primary).length > 0) {
-      return { sample: primary, basis: "forward" };
+      return { sample: primary, basis: "forward", anomalous };
     }
-    return { sample: fallback, basis: "trailing" };
+    return { sample: fallback, basis: "trailing", anomalous: {} };
   };
 
   const out: Partial<Record<ForwardMethodKey, ForwardInputEntry>> = {};
@@ -533,6 +550,7 @@ export function forwardRelativeInputs(
     out.forward_pe = {
       peerSample: peerPe.sample,
       peerBasis: peerPe.basis,
+      ...(Object.keys(peerPe.anomalous).length > 0 ? { anomalousPeers: peerPe.anomalous } : {}),
       consensusEstimates: sameCurrencyEstimates,
       consensusTargetPrice: consensusTarget,
       net_debt: netDebt ?? 0,
@@ -586,6 +604,7 @@ export function computeForwardMultiple(
     return { ok: false, warning: `${METHOD_NAMES[key]}估值假设缺失或无效，不给出估值。` };
   }
   const assumptions = parsedRes.data;
+  const effectiveShares = assumptions.diluted_shares ?? entry.shares;
   const discountYears = assumptions.discount_years ?? 0;
   const discountRate = assumptions.discount_rate ?? 0.1;
   const discountFactor = discountYears > 0 ? (1 + discountRate) ** discountYears : 1;
@@ -596,7 +615,7 @@ export function computeForwardMultiple(
   ): { ev: number | null; equity: number; perShare: number | null } => {
     if (key === "forward_pe") {
       const perShare = (metric * multiple) / discountFactor;
-      const equity = perShare * entry.shares;
+      const equity = perShare * effectiveShares;
       return {
         ev: null,
         equity,
@@ -605,7 +624,7 @@ export function computeForwardMultiple(
     }
     const ev = metric * multiple;
     const equity = ev - entry.net_debt - entry.minority_interest;
-    const perShare = ratio(equity, entry.shares);
+    const perShare = ratio(equity, effectiveShares);
     const discounted = perShare !== null ? perShare / discountFactor : null;
     return {
       ev,
@@ -620,9 +639,17 @@ export function computeForwardMultiple(
     return { ok: false, warning: `${METHOD_NAMES[key]}推算的股权价值无效或非正，不给出每股估值。` };
   }
 
+  const anomalousMap = entry.anomalousPeers ?? {};
   const peerVals = Object.values(entry.peerSample);
+  const cleanPeerVals = Object.entries(entry.peerSample)
+    .filter(([code]) => !(code in anomalousMap))
+    .map(([, val]) => val);
   const peerMedian = peerVals.length > 0 ? median(peerVals) : null;
-  const smallPeerSample = peerVals.length > 0 && peerVals.length < 3;
+  const cleanPeerMedian = cleanPeerVals.length > 0 ? median(cleanPeerVals) : null;
+  const smallPeerSample =
+    cleanPeerVals.length > 0
+      ? cleanPeerVals.length < 3
+      : peerVals.length > 0 && peerVals.length < 3;
 
   let impliedMultiple: number | null = null;
   if (price !== null && price > 0) {
@@ -630,7 +657,7 @@ export function computeForwardMultiple(
       impliedMultiple = ratio(price * discountFactor, assumptions.forward_metric);
     } else {
       const impliedEv =
-        price * entry.shares * discountFactor + entry.net_debt + entry.minority_interest;
+        price * effectiveShares * discountFactor + entry.net_debt + entry.minority_interest;
       impliedMultiple = ratio(impliedEv, assumptions.forward_metric);
     }
   }
@@ -713,7 +740,9 @@ export function computeForwardMultiple(
       key,
       entry,
       assumptions,
+      effectiveShares,
       peerMedian,
+      cleanPeerMedian,
       smallPeerSample,
       discountYears,
       discountRate,
@@ -745,7 +774,9 @@ export function presentForwardMultiple(
     key,
     entry,
     assumptions,
+    effectiveShares,
     peerMedian,
+    cleanPeerMedian,
     smallPeerSample,
     discountYears,
     discountRate,
@@ -801,16 +832,31 @@ export function presentForwardMultiple(
       : toNumber(matchedConsensus.revenue)
     : null;
 
+  const anomalousMap = entry.anomalousPeers ?? {};
+  const anomalousCodes = Object.keys(anomalousMap);
+
   const bridgeRows: string[][] = [
     ["估值桥项目", isPe ? `数值（${currency}，另注除外）` : `数值（百万 ${currency}，另注除外）`],
   ];
   for (const [code, val] of Object.entries(entry.peerSample)) {
-    bridgeRows.push([`同业 · ${code}（${peerLabel}）`, `${fmt(val)} 倍`]);
+    const flagged = code in anomalousMap;
+    bridgeRows.push([
+      `同业 · ${code}（${peerLabel}${flagged ? "；口径存疑" : ""}）`,
+      `${fmt(val)} 倍`,
+    ]);
+  }
+  const referencePeerMedian =
+    anomalousCodes.length > 0 && cleanPeerMedian !== null ? cleanPeerMedian : peerMedian;
+  if (anomalousCodes.length > 0 && cleanPeerMedian !== null) {
+    bridgeRows.push([
+      `同业${peerLabel}中位数（剔除存疑样本）`,
+      `${fmt(cleanPeerMedian)} 倍（目标倍数较剔除后中位数 ${pct(assumptions.multiple / cleanPeerMedian - 1)}${smallPeerSample ? "；有效样本不足3家仅供参考" : ""}）`,
+    ]);
   }
   if (peerMedian !== null) {
     bridgeRows.push([
-      `同业${peerLabel}中位数`,
-      `${fmt(peerMedian)} 倍（目标倍数较中位数 ${pct(assumptions.multiple / peerMedian - 1)}${smallPeerSample ? "；样本不足3家仅供参考" : ""}）`,
+      `同业${peerLabel}中位数${anomalousCodes.length > 0 ? "（全样本含存疑）" : ""}`,
+      `${fmt(peerMedian)} 倍（目标倍数较中位数 ${pct(assumptions.multiple / peerMedian - 1)}${smallPeerSample && anomalousCodes.length === 0 ? "；样本不足3家仅供参考" : ""}）`,
     ]);
   }
   if (consensusMetric !== null) {
@@ -827,7 +873,18 @@ export function presentForwardMultiple(
     if (entry.minority_interest > 0) {
       bridgeRows.push(["减：少数股东权益", fmt(entry.minority_interest)]);
     }
-    bridgeRows.push(["隐含股权价值", fmt(equityValue)], ["最新股数（百万股）", fmt(entry.shares)]);
+    bridgeRows.push(["隐含股权价值", fmt(equityValue)]);
+    bridgeRows.push([
+      assumptions.diluted_shares
+        ? `预测稀释股数（百万股；期末 ${fmt(entry.shares)}）`
+        : "最新股数（百万股）",
+      fmt(effectiveShares),
+    ]);
+  } else if (assumptions.diluted_shares) {
+    bridgeRows.push([
+      `预测基准稀释股数（百万股；期末 ${fmt(entry.shares)}）`,
+      fmt(effectiveShares),
+    ]);
   }
   if (discountYears > 0) {
     bridgeRows.push([
@@ -852,8 +909,8 @@ export function presentForwardMultiple(
     title: `${methodName}估值桥（FY${assumptions.metric_year}）`,
     rows: bridgeRows,
     note: isPe
-      ? `按目标远期 EPS×目标倍数${discountYears > 0 ? "并按折现率折回现值" : ""}计算；资产负债基期截至 ${entry.as_of}。`
-      : `企业价值=目标远期收入×目标 EV/销售额倍数，扣减截至 ${entry.as_of} 的净负债（现金含短期投资）${entry.minority_interest > 0 ? "与少数股东权益" : ""}后除以期末股数${discountYears > 0 ? "并折回现值" : ""}。`,
+      ? `按目标远期 EPS×目标倍数${discountYears > 0 ? "并按折现率折回现值" : ""}计算；资产负债基期截至 ${entry.as_of}${assumptions.diluted_shares ? `，预测基准稀释股数 ${fmt(effectiveShares)} 百万股` : ""}。`
+      : `企业价值=目标远期收入×目标 EV/销售额倍数，扣减截至 ${entry.as_of} 的净负债（现金含短期投资）${entry.minority_interest > 0 ? "与少数股东权益" : ""}后除以${assumptions.diluted_shares ? "预测稀释股数" : "期末股数"}${discountYears > 0 ? "并折回现值" : ""}。`,
   });
 
   const scenarioRows: string[][] = [
@@ -908,8 +965,18 @@ export function presentForwardMultiple(
     note: `展示盈利/收入兑现与估值倍数同步变化时的每股价值（${currency}），用于量化倍数回撤风险；基准为 ${fmt(assumptions.forward_metric)} × ${fmt(assumptions.multiple)} 倍 = ${fmt(perShareValue)} ${currency}。`,
   });
 
+  if (anomalousCodes.length > 0) {
+    const anomalyDetail = anomalousCodes.map((c) => `${c}（${anomalousMap[c]}）`).join("；");
+    const anomalyMsg = `数据商同业远期倍数存在口径异常：${anomalyDetail}；不可直接用含异常样本的同业中位数定锚溢折价，须以联网核实口径或剔除后样本对照。`;
+    notes.push(`【同业口径审计】${anomalyMsg}`);
+    if (warnings) {
+      warnings.push(anomalyMsg);
+    }
+  }
+
   if (smallPeerSample) {
-    const sampleMsg = `同业有效样本仅 ${Object.keys(entry.peerSample).length} 家，中位数代表性有限，不可仅凭该中位数推断估值溢折价。`;
+    const validCount = Object.keys(entry.peerSample).length - anomalousCodes.length;
+    const sampleMsg = `同业有效样本仅 ${Math.max(validCount, 0)} 家，中位数代表性有限，不可仅凭该中位数推断估值溢折价。`;
     notes.push(`【同业样本提醒】${sampleMsg}`);
     if (warnings) {
       warnings.push(sampleMsg);
@@ -919,6 +986,7 @@ export function presentForwardMultiple(
   notes.push(
     `【${methodName}口径】锚定 FY${assumptions.metric_year} ${isPe ? "预期 EPS" : "预期收入"} ${fmt(assumptions.forward_metric)} 与目标倍数 ${fmt(assumptions.multiple)} 倍（悲观 ${fmt(assumptions.bear_multiple)} 倍 / 乐观 ${fmt(assumptions.bull_multiple)} 倍）` +
       (discountYears > 0 ? `，按 ${pct(discountRate)} 折现 ${discountYears} 年` : "") +
+      (assumptions.diluted_shares ? `，基准稀释股数 ${fmt(effectiveShares)} 百万股` : "") +
       `。${hurdleNote}。定价依据：${assumptions.basis}`,
   );
 
@@ -926,7 +994,7 @@ export function presentForwardMultiple(
     asOf: entry.as_of,
     fairValue: perShareValue,
     targetMultiple: assumptions.multiple,
-    peerMultiple: peerMedian,
+    peerMultiple: referencePeerMedian,
     forwardMetric: assumptions.forward_metric,
     metricYear: assumptions.metric_year,
   };

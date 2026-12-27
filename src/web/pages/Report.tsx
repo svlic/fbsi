@@ -88,6 +88,22 @@ function CitedText({ text, ctx }: { text: string; ctx: CitationContext }) {
   );
 }
 
+function tableLayoutClass(table: TableBlock): string {
+  if (table.narrative) return "narrative";
+  const cols = table.rows[0]?.length ?? 0;
+  if (
+    table.slot === "technicals" ||
+    table.slot === "forward_crosscheck" ||
+    table.slot === "forward_valuation" ||
+    (cols > 0 &&
+      cols <= 3 &&
+      table.rows.some((row) => row.some((cell) => String(cell).length > 26)))
+  ) {
+    return "mixed";
+  }
+  return "";
+}
+
 function ReportTable({ table, ctx }: { table: TableBlock; ctx: CitationContext }) {
   const fills = useMemo(() => computeHeatmap(table), [table]);
   if (!table.rows || table.rows.length === 0) return null;
@@ -96,7 +112,7 @@ function ReportTable({ table, ctx }: { table: TableBlock; ctx: CitationContext }
     <>
       {table.title && <h4>{table.title}</h4>}
       <div class="scroll">
-        <table class={table.narrative ? "narrative" : ""}>
+        <table class={tableLayoutClass(table)}>
           <tbody>
             {table.rows.map((row, j) => (
               <tr key={j}>
@@ -297,7 +313,7 @@ export function ReportPage({ job, previous, onRedo }: ReportPageProps) {
               }}
             >
               {s.kicker && <p class="kicker">{s.kicker}</p>}
-              <h2>{s.title}</h2>
+              <h2>{s.kicker ? s.title : `${String(idx + 1).padStart(2, "0")}\u3000${s.title}`}</h2>
 
               {sources ? (
                 s.text

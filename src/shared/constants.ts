@@ -61,7 +61,7 @@ export const HEATMAP_HEX = ["F9C9B9", "FCE4D8", "EDF2F6", "D0EEE6", "99DACA"] as
 export const DEFAULT_SEARCH_BUDGETS = {
   plan: 2,
   business: 4,
-  industry: 4,
+  industry: 5,
   quality: 5,
   review: 4,
 } as const;

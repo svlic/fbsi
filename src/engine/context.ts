@@ -29,6 +29,7 @@ const DEEP_PRUNE_UPSTREAM = ["business", "industry", "quality"] as const;
 const DEEP_PRUNE_TABLES = [
   "segments",
   "customers",
+  "roadmap",
   "comparison",
   "capacity",
   "balance",

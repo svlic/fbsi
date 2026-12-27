@@ -553,13 +553,29 @@ function parseStatementRows(
     "changeInWorkingCapital",
   );
   const optionalLines: Record<
-    "common_equity" | "minority_interest" | "operating_income" | "inventory" | "gross_profit",
+    | "common_equity"
+    | "minority_interest"
+    | "operating_income"
+    | "total_assets"
+    | "receivables"
+    | "inventory"
+    | "payables"
+    | "gross_profit",
     Record<string, unknown>
   > = {
     common_equity: pickLine(balance, "Common Stock Equity", "commonStockEquity"),
     minority_interest: pickLine(balance, "Minority Interest", "minorityInterest"),
     operating_income: pickLine(income, "Operating Income", "operatingIncome"),
+    total_assets: pickLine(balance, "Total Assets", "totalAssets"),
+    receivables: pickLine(
+      balance,
+      "Accounts Receivable",
+      "Receivables",
+      "accountsReceivable",
+      "receivables",
+    ),
     inventory: pickLine(balance, "Inventory", "inventory"),
+    payables: pickLine(balance, "Accounts Payable", "accountsPayable"),
     gross_profit: pickLine(income, "Gross Profit", "grossProfit"),
   };
   const epsLine = pickLine(income, "Diluted EPS", "dilutedEPS");
@@ -866,6 +882,36 @@ function formatMultiple(
   return "暂无";
 }
 
+export function detectPeerMultipleAnomaly(
+  quote: Record<string, unknown>,
+  ratios: Omit<PeerMultiples, "date">,
+): string | undefined {
+  const fwdPe = ratios.forward_pe;
+  if (fwdPe === undefined) return undefined;
+  const price = safeFloat(quote.regularMarketPrice);
+  const fwdEps = safeFloat(quote.forwardEps);
+  const reasons: string[] = [];
+
+  if (price !== null && price > 0 && fwdEps !== null && fwdEps > 0) {
+    const implied = price / fwdEps;
+    if (Math.abs(implied - fwdPe) / Math.max(implied, fwdPe) > 0.15) {
+      reasons.push(
+        `数据商预期PE(${fwdPe.toFixed(1)}x)与现价÷远期EPS(${implied.toFixed(1)}x)偏差超15%`,
+      );
+    }
+  }
+  if (ratios.pe !== undefined && ratios.pe > 10 && fwdPe < ratios.pe * 0.6 && fwdPe < 14) {
+    reasons.push(`预期PE(${fwdPe.toFixed(1)}x)较滚动PE(${ratios.pe.toFixed(1)}x)骤降超40%`);
+  }
+  const highGrowth = (ratios.revenue_growth ?? 0) >= 0.25;
+  const highProfit = (ratios.roe ?? 0) >= 0.25 || (ratios.gross_margin ?? 0) >= 0.55;
+  if (highGrowth && highProfit && fwdPe < 12) {
+    reasons.push(`高增速高盈利标的预期PE异常偏低(${fwdPe.toFixed(1)}x)`);
+  }
+  if (reasons.length === 0) return undefined;
+  return `${reasons.join("；")}，疑似数据商远期EPS财年错配或拆股/口径异常，须人工或联网复核`;
+}
+
 function extractRatios(quote: Record<string, unknown>): Omit<PeerMultiples, "date"> {
   // Skip cross-currency listings: Yahoo can mix quote and statement currencies.
   if (!quote.currency || quote.currency !== quote.financialCurrency) {
@@ -909,6 +955,13 @@ function extractRatios(quote: Record<string, unknown>): Omit<PeerMultiples, "dat
     if (v !== null && Number.isFinite(v)) {
       out[k] = v;
     }
+  }
+  if (fwdEps !== null && Number.isFinite(fwdEps) && fwdEps > 0) {
+    out.forward_eps = fwdEps;
+  }
+  const anomaly = detectPeerMultipleAnomaly(quote, out);
+  if (anomaly) {
+    out.anomaly_note = anomaly;
   }
   return out;
 }
@@ -1582,8 +1635,12 @@ export function createMarketDataAdapter(deps: MarketDataAdapterDeps = {}): Marke
         metricBits.push(`ROE ${(ratios.roe * 100).toFixed(1)}%`);
       }
       const fundSuffix = metricBits.length > 0 ? `（${metricBits.join("，")}）` : "";
+      const anomalyTag = ratios.anomaly_note ? `【口径存疑：${ratios.anomaly_note}】` : "";
+      if (ratios.anomaly_note) {
+        failures.push(`${peerCode} ${ratios.anomaly_note}`);
+      }
       result[peerCode] =
-        `${quoteDate} · 滚动市盈率 ${trailing}，预期市盈率 ${forward}${fundSuffix}`;
+        `${quoteDate} · 滚动市盈率 ${trailing}，预期市盈率 ${forward}${fundSuffix}${anomalyTag}`;
       if (Object.keys(ratios).length > 0) {
         result.multiples[peerCode] = { date: quoteDate, ...ratios };
       }

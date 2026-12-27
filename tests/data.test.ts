@@ -1216,4 +1216,83 @@ describe("MarketDataAdapter — 21 edge-case scenarios", () => {
     expect(consensus.estimates?.[0]?.eps_high).toBe(21.0);
     expect(consensus.estimates?.[0]?.basis).toContain("42位分析师");
   });
+
+  it("24. extracts total_assets, receivables, payables and flags anomalous vendor peer forwardPE", async () => {
+    const adapter = createMarketDataAdapter({
+      yahoo: createFakeYahoo({
+        quoteInfo: async (symbol) => {
+          if (symbol === "NVDA") {
+            return {
+              symbol: "NVDA",
+              quoteType: "EQUITY",
+              currency: "USD",
+              financialCurrency: "USD",
+              regularMarketTime: 1704067200,
+              regularMarketPrice: 135,
+              trailingPE: 15.23,
+              forwardPE: 8.52,
+              forwardEps: 5.5,
+              revenueGrowth: 1.032,
+              grossMargins: 0.749,
+              returnOnEquity: 1.174,
+            };
+          }
+          return {
+            symbol,
+            quoteType: "EQUITY",
+            currency: "USD",
+            financialCurrency: "USD",
+            regularMarketTime: 1704067200,
+            regularMarketPrice: 200,
+          };
+        },
+        statement: async (
+          _symbol,
+          kind,
+        ): Promise<Record<string, Record<string, unknown>> | null> => {
+          if (kind === "income_stmt") {
+            return {
+              "Total Revenue": { "2025-12-31": 34_639e6 },
+              "Gross Profit": { "2025-12-31": 18_500e6 },
+              "Operating Income": { "2025-12-31": 3_694e6 },
+              EBIT: { "2025-12-31": 4_272e6 },
+              "Net Income": { "2025-12-31": 4_335e6 },
+            };
+          }
+          if (kind === "balance_sheet") {
+            return {
+              "Total Assets": { "2025-12-31": 76_852e6 },
+              "Common Stock Equity": { "2025-12-31": 62_997e6 },
+              "Accounts Receivable": { "2025-12-31": 6_200e6 },
+              Inventory: { "2025-12-31": 5_734e6 },
+              "Accounts Payable": { "2025-12-31": 2_800e6 },
+              "Cash Cash Equivalents And Short Term Investments": { "2025-12-31": 10_550e6 },
+              "Total Debt": { "2025-12-31": 3_217e6 },
+              "Ordinary Shares Number": { "2025-12-31": 1_630e6 },
+            };
+          }
+          if (kind === "cashflow") {
+            return {
+              "Operating Cash Flow": { "2025-12-31": 7_709e6 },
+              "Capital Expenditure": { "2025-12-31": -974e6 },
+              "Depreciation And Amortization": { "2025-12-31": 3_115e6 },
+            };
+          }
+          return null;
+        },
+      }),
+      secUserAgent: null,
+    });
+
+    const fin = await adapter.fetchFinancials("AMD");
+    expect(fin.rows[0]?.total_assets).toBeCloseTo(76_852, 2);
+    expect(fin.rows[0]?.receivables).toBeCloseTo(6_200, 2);
+    expect(fin.rows[0]?.payables).toBeCloseTo(2_800, 2);
+
+    const peers = await adapter.fetchPeers("AMD", ["NVDA"]);
+    expect(peers.multiples.NVDA?.forward_eps).toBeCloseTo(5.5, 4);
+    expect(peers.multiples.NVDA?.anomaly_note).toContain("高增速高盈利标的预期PE异常偏低");
+    expect(String(peers.NVDA)).toContain("口径存疑");
+    expect(peers.warning).toContain("NVDA");
+  });
 });

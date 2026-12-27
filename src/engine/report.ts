@@ -6,7 +6,12 @@
  */
 
 import { type ClockPort, createSystemClock, formatBeijingIso } from "../ports/index.js";
-import { canonicalizeCitationUrl, collectReferences } from "../shared/citations.js";
+import {
+  canonicalizeCitationUrl,
+  cleanCitationDisplayUrl,
+  collapseDuplicateCitations,
+  collectReferences,
+} from "../shared/citations.js";
 import { SOURCES } from "../shared/constants.js";
 import type {
   ChartSpec,
@@ -291,6 +296,31 @@ function bodyAfter(title: string, text: string): string {
     return text;
   }
   return rest;
+}
+
+/**
+ * Strip a verbatim duplicate lead sentence for cover/banner sections (`abstract`, `technicals`),
+ * preserving any unique citations on the stripped lead by attaching them to the first remaining paragraph.
+ */
+function stripDuplicateLead(title: string, text: string): string {
+  if (!title) return text;
+  const prefix = `${title}。`;
+  if (!text.startsWith(prefix)) return text;
+  let rest = text.slice(prefix.length);
+  const citeMatch = LEADING_CITATIONS_RE.exec(rest);
+  const leadCites = citeMatch ? [...citeMatch[0].matchAll(/\[[^\]]+\]/g)].map((m) => m[0]) : [];
+  if (citeMatch) {
+    rest = rest.slice(citeMatch[0].length);
+  }
+  rest = rest.trim();
+  if (!rest) return text;
+  const missing = leadCites.filter((c) => !rest.includes(c));
+  if (missing.length === 0) return rest;
+  const newlineIdx = rest.indexOf("\n");
+  if (newlineIdx === -1) {
+    return `${rest}${missing.join("")}`;
+  }
+  return `${rest.slice(0, newlineIdx)}${missing.join("")}${rest.slice(newlineIdx)}`;
 }
 
 function buildExhibit(
@@ -674,6 +704,19 @@ function cloneChartWithFootnotes(
   };
 }
 
+function linkQualityScore(url: string): number {
+  let score = 0;
+  try {
+    const parsed = new URL(url);
+    if (parsed.hostname === "www.sec.gov" || parsed.hostname === "sec.gov") score += 4;
+    if (!parsed.pathname.toLowerCase().endsWith(".pdf")) score += 2;
+    if (!parsed.hash) score += 1;
+  } catch {
+    // ignore
+  }
+  return score;
+}
+
 function renumberCitations(
   sections: ReportSection[],
   job: Pick<JobRecord, "steps">,
@@ -682,6 +725,7 @@ function renumberCitations(
   const refs = collectReferences(job.steps, Object.keys(d));
   const body = JSON.stringify(sections);
   const canonical = new Map<string, string>();
+  const preferredLink = new Map<string, { url: string; title: string }>();
   const aliases = new Map<string, string>();
 
   for (const [key, link] of Object.entries(refs)) {
@@ -691,6 +735,12 @@ function renumberCitations(
       if (!target) {
         target = key;
         canonical.set(canonicalUrl, target);
+        preferredLink.set(target, link);
+      } else {
+        const current = preferredLink.get(target)!;
+        if (linkQualityScore(link.url) > linkQualityScore(current.url)) {
+          preferredLink.set(target, link);
+        }
       }
       aliases.set(key, target);
     }
@@ -703,8 +753,8 @@ function renumberCitations(
   });
   const canonicalKeys = [...canonical.values()];
   const webLines = canonicalKeys.map((ref) => {
-    const link = refs[ref]!;
-    return `[${ref}] ${link.title} · ${link.url}`;
+    const link = preferredLink.get(ref) ?? refs[ref]!;
+    return `[${ref}] ${link.title} · ${cleanCitationDisplayUrl(link.url)}`;
   });
   const sourcesText = [
     ...sourceLines,
@@ -727,11 +777,13 @@ function renumberCitations(
   });
 
   const footnotes = (text: string): string =>
-    text.replace(/\[([a-z]+(?::\d+)?)\]/g, (_match, rawKey: string) => {
-      const resolved = aliases.get(rawKey) ?? rawKey;
-      const num = numbers.get(resolved) ?? rawKey;
-      return `[${num}]`;
-    });
+    collapseDuplicateCitations(
+      text.replace(/\[([a-z]+(?::\d+)?)\]/g, (_match, rawKey: string) => {
+        const resolved = aliases.get(rawKey) ?? rawKey;
+        const num = numbers.get(resolved) ?? rawKey;
+        return `[${num}]`;
+      }),
+    );
 
   for (const section of sections) {
     section.text = footnotes(section.text);
@@ -897,7 +949,7 @@ export function composeReport(
   const timed = cycle?.as_of;
 
   const headline = leadSentence(r.abstract ?? "");
-  const abstract = bodyAfter(headline, r.abstract ?? "");
+  const abstract = stripDuplicateLead(headline, r.abstract ?? "");
   const strategy = buildExhibit(d, "review", "strategy", "交易情景与风险控制");
   const overview: TableBlock[] = cycle
     ? [
@@ -981,6 +1033,7 @@ export function composeReport(
     indTitle,
     indText,
     [
+      ...buildExhibit(d, "industry", "roadmap", "核心业务产品路线图与代际竞争力"),
       ...buildExhibit(d, "industry", "comparison", "核心竞争对手"),
       ...buildExhibit(d, "industry", "capacity", "产能释放与供需时间线"),
       ...buildExhibit(d, "industry", "balance", "同口径供需增速"),
@@ -1141,11 +1194,13 @@ export function composeReport(
   // --- Technicals & volume/price (candlesticks optional, default off) ---
   const currency = market.currency || "币种未知";
   const technicals = market.technicals;
+  const techLead = leadSentence(r.technicals ?? "");
+  const techBody = r.technicals ? stripDuplicateLead(techLead, r.technicals) : "";
   add(
-    leadSentence(r.technicals ?? "") || "技术面与量价验证",
+    techLead || "技术面与量价验证",
     `${market.date} 收盘 ${formatComma2(market.price)} ${currency}。[prices]${
       market.early_close_note ? `\n交易时段提示：${market.early_close_note}[prices]` : ""
-    }${r.technicals ? `\n${r.technicals}` : ""}`,
+    }${techBody ? `\n${techBody}` : ""}`,
     technicals && technicals.length > 0
       ? [
           {

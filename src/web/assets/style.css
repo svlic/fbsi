@@ -723,6 +723,19 @@ td:first-child {
   min-width: 5em;
   width: 18%;
 }
+.mixed :is(th, td) {
+  white-space: normal;
+  vertical-align: top;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.mixed :is(th, td):first-child {
+  width: 24%;
+  min-width: 7em;
+}
+.mixed :is(th, td):last-child {
+  text-align: left;
+}
 figure svg {
   display: block;
   width: 100%;

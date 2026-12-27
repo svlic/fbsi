@@ -62,6 +62,9 @@ tr:nth-child(even) { background: ${THEME_COLORS.zebra}; }
 th:first-child, td:first-child { text-align: left; }
 .narrative :is(th, td) { text-align: left; vertical-align: top; }
 .narrative :is(th, td):first-child { width: 18%; }
+.mixed :is(th, td) { white-space: normal; vertical-align: top; overflow-wrap: anywhere; }
+.mixed :is(th, td):first-child { width: 24%; }
+.mixed :is(th, td):last-child { text-align: left; }
 .chart-svg { margin: .4em auto .6em; break-inside: avoid; }
 .chart-svg svg { display: block; width: 100%; height: auto; }
 .track { width: 52%; }
@@ -252,7 +255,18 @@ export function renderHtml(report: ReportDoc): string {
         const { table } = block;
         const rows = table.rows;
         const styleClasses: string[] = [];
-        if (table.narrative) styleClasses.push("narrative");
+        if (table.narrative) {
+          styleClasses.push("narrative");
+        } else if (
+          table.slot === "technicals" ||
+          table.slot === "forward_crosscheck" ||
+          table.slot === "forward_valuation" ||
+          ((rows[0]?.length ?? 0) > 0 &&
+            (rows[0]?.length ?? 0) <= 3 &&
+            rows.some((row) => row.some((cell) => String(cell).length > 26)))
+        ) {
+          styleClasses.push("mixed");
+        }
         if ((rows[0]?.length ?? 0) >= 7) styleClasses.push("dense");
         const fills = computeHeatmap(table);
         if (table.title) {

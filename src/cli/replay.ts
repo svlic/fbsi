@@ -129,20 +129,98 @@ function normalizeInputCases(raw: unknown, snapshotFilter?: string): NormalizedR
     const bundle = obj as unknown as TraceBundle;
     const deps: Record<string, unknown> = {};
     const steps: JobRecord["steps"] = {};
-    for (const entry of bundle.entries) {
-      if (entry.output && typeof entry.output === "object" && !entry.error) {
-        deps[entry.step] = entry.output;
-        steps[entry.step] = {
-          title: entry.step,
+    const stepUrlIds = new Map<string, Map<string, string>>();
+
+    const ensureStep = (stepName: string) => {
+      let st = steps[stepName];
+      if (!st) {
+        st = {
+          title: stepName,
           role: "tool",
           actor: "tool",
           deps: [],
           status: "Completed",
           attempts: 1,
-          result: entry.output as Record<string, unknown>,
         };
+        steps[stepName] = st;
+      }
+      return st;
+    };
+
+    for (const entry of bundle.entries) {
+      if (!entry.output || typeof entry.output !== "object" || entry.error) continue;
+      const out = entry.output as Record<string, unknown>;
+      const st = ensureStep(entry.step);
+
+      if (entry.kind === "llm_search") {
+        const links =
+          out.links && typeof out.links === "object" && !Array.isArray(out.links)
+            ? (out.links as Record<string, string>)
+            : {};
+        let ids = stepUrlIds.get(entry.step);
+        if (!ids) {
+          ids = new Map<string, string>();
+          stepUrlIds.set(entry.step, ids);
+        }
+        const citations: Record<string, { url: string; title: string }> = {};
+        for (const [url, title] of Object.entries(links)) {
+          let ref = ids.get(url);
+          if (!ref) {
+            ref = `${entry.step}:${ids.size + 1}`;
+            ids.set(url, ref);
+          }
+          citations[ref] = { url, title: String(title) };
+        }
+        st.rounds ??= [];
+        st.rounds.push({
+          topic: entry.step,
+          calls: Array.isArray(out.calls)
+            ? (out.calls as Array<{ status?: string; type?: string }>)
+            : [],
+          citations,
+        });
+      } else if (entry.kind === "llm_format" && typeof out.text === "string") {
+        try {
+          const parsed = JSON.parse(out.text) as Record<string, unknown>;
+          const merged: Record<string, unknown> = {
+            ...((deps[entry.step] as Record<string, unknown> | undefined) ?? {}),
+            ...parsed,
+          };
+          if (entry.step === "plan") {
+            if (Array.isArray(merged.topics)) {
+              merged.topics = merged.topics.map((row) =>
+                Array.isArray(row)
+                  ? {
+                      title: String(row[0] ?? ""),
+                      owner: String(row[1] ?? "business"),
+                      question: String(row[2] ?? ""),
+                      metric: String(row[3] ?? ""),
+                      basis: String(row[4] ?? ""),
+                    }
+                  : row,
+              );
+            }
+            if (Array.isArray(merged.comparables)) {
+              const compMap: Record<string, string> = {};
+              for (const row of merged.comparables) {
+                if (Array.isArray(row) && typeof row[0] === "string") {
+                  compMap[row[0].trim().toUpperCase()] = String(row[1] ?? "");
+                }
+              }
+              merged.comparables = compMap;
+            }
+          }
+          deps[entry.step] = merged;
+          st.result = merged;
+        } catch {
+          // Ignore malformed/truncated intermediate format retries.
+        }
+      } else {
+        deps[entry.step] = out;
+        st.result = out;
       }
     }
+
     const syntheticJob: JobRecord = {
       schemaVersion: 2,
       id: bundle.jobId,

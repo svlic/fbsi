@@ -325,6 +325,7 @@ function buildForwardCrossCheckTable(
     slot: "forward_crosscheck",
     title: "多维度交叉验证（EV/EBITDA、FCF收益率、PEG与反向DCF参考）",
     rows: checkRows,
+    narrative: true,
     note: "交叉验证用于检验远期目标倍数是否脱离现金流与隐含增长现实，不替代主估值方法。",
   };
 }
@@ -356,16 +357,26 @@ function appendAccountingAndCapitalNotes(
     notes.push(`【利润口径差异】${divParts.join("；")}。`);
   }
 
-  // 2. Capital return reference (ROE / pre-tax ROIC) when operating_income & common_equity exist
+  // 2. Capital return reference (ROE / DuPont 3-factor / pre-tax ROIC / working capital days)
   if (latestA) {
     const op = toNumber(latestA.operating_income);
     const ni = toNumber(latestA.net_income);
+    const rev = toNumber(latestA.revenue);
     const eq = toNumber(latestA.common_equity);
+    const assets = toNumber(latestA.total_assets);
     const debt = toNumber(latestA.debt);
     const cash = toNumber(latestA.cash);
     if (op !== null && ni !== null && eq !== null && eq > 0) {
       const roe = ni / eq;
       const parts = [`最新财年（${latestA.year}）期末 ROE ${pct(roe)}`];
+      if (assets !== null && assets > 0 && rev !== null && rev > 0) {
+        const netMargin = ni / rev;
+        const assetTurnover = rev / assets;
+        const equityMultiplier = assets / eq;
+        parts.push(
+          `杜邦拆解（期末总资产 ${fmt(assets)} 百万 ${currency}）：净利率 ${pct(netMargin)} × 总资产周转率 ${fmt(assetTurnover)} 次 × 权益乘数 ${fmt(equityMultiplier)} 倍`,
+        );
+      }
       if (debt !== null && cash !== null) {
         const investedCapital = eq + debt - cash;
         if (investedCapital > 0) {
@@ -374,6 +385,27 @@ function appendAccountingAndCapitalNotes(
       }
       notes.push(
         `【资本回报参考】${parts.join("，")}（基于期末资产负债表静态口径，须结合增量资本回报与资本成本对照）。`,
+      );
+    }
+
+    const rec = toNumber(latestA.receivables);
+    const inv = toNumber(latestA.inventory);
+    const pay = toNumber(latestA.payables);
+    const gp = toNumber(latestA.gross_profit);
+    const cogs = rev !== null && gp !== null && rev > gp ? rev - gp : null;
+    const wcParts: string[] = [];
+    if (rec !== null && rec >= 0 && rev !== null && rev > 0) {
+      wcParts.push(`DSO ${((rec / rev) * 365).toFixed(1)} 天`);
+    }
+    if (inv !== null && inv >= 0 && cogs !== null && cogs > 0) {
+      wcParts.push(`DIO ${((inv / cogs) * 365).toFixed(1)} 天`);
+    }
+    if (pay !== null && pay >= 0 && cogs !== null && cogs > 0) {
+      wcParts.push(`DPO ${((pay / cogs) * 365).toFixed(1)} 天`);
+    }
+    if (wcParts.length > 0 && (rec !== null || pay !== null)) {
+      notes.push(
+        `【营运资本基准】最新财年（${latestA.year}）期末静态周转：${wcParts.join("，")}（用于校验预测期营运资本联动假设）。`,
       );
     }
   }

@@ -866,5 +866,97 @@ describe("Forward multiple valuation (forward_pe & forward_ev_sales) and DCF nor
     expect(out.notes).toContain("【资本回报参考】");
     const curMult = out.tables.find((t) => t.slot === "current_multiples");
     expect(curMult?.note).toContain("1,640.00");
+    expect(cross!.narrative).toBe(true);
+  });
+
+  it("audits anomalous peer forward_pe, honors diluted_shares & 1200-char basis, and outputs DuPont ROE + DSO/DIO/DPO", () => {
+    const financialsWithBs = {
+      currency: "USD",
+      date: "2025-12-31",
+      rows: [
+        {
+          year: "2025-12-31",
+          revenue: 34_639,
+          gross_profit: 18_500,
+          net_income: 4_335,
+          operating_income: 3_694,
+          ebit: 4_272,
+          da: 3_115,
+          capex: 974,
+          ocf: 7_709,
+          cash: 10_550,
+          debt: 3_217,
+          shares: 1_630,
+          common_equity: 62_997,
+          total_assets: 76_852,
+          receivables: 6_200,
+          inventory: 5_734,
+          payables: 2_800,
+        },
+      ],
+    };
+    const peersWithAnomaly = {
+      source: "Yahoo Finance",
+      date: "2026-12-24",
+      multiples: {
+        NVDA: {
+          date: "2026-12-24",
+          pe: 15.23,
+          forward_pe: 8.52,
+          revenue_growth: 1.032,
+          roe: 1.174,
+          anomaly_note: "高增速高盈利标的预期PE异常偏低(8.5x)",
+        },
+        MRVL: { date: "2026-12-24", forward_pe: 18.6 },
+        INTC: { date: "2026-12-24", forward_pe: 31.8 },
+        QCOM: { date: "2026-12-24", forward_pe: 22.0 },
+      },
+    };
+    const longBasis = `${"分业务收入桥与产品路线图校准。".repeat(45)} [quality:1]`;
+    expect(longBasis.length).toBeGreaterThan(650);
+    expect(longBasis.length).toBeLessThan(1200);
+
+    const out = calculate(
+      { name: "AMD", industry: "Semiconductors", currency: "USD" },
+      financialsWithBs,
+      { price: 481.1, currency: "USD", date: "2026-12-24" },
+      {
+        metric_year: 2027,
+        forward_metric: 16.8,
+        multiple: 28,
+        bear_multiple: 22,
+        bull_multiple: 35,
+        diluted_shares: 1_750,
+        basis: longBasis,
+      },
+      {
+        source: "Yahoo Finance",
+        date: "2026-12-24",
+        报价币种: "USD",
+        远期: 17.65,
+        estimates: [{ year: 2027, currency: "USD", basis: "Yahoo", eps: 17.65, revenue: 96_000 }],
+      },
+      peersWithAnomaly,
+      "forward_pe",
+    );
+
+    expect(() => ValuationOutputSchema.parse(out)).not.toThrow();
+    const bridge = out.tables.find((t) => t.slot === "forward_valuation")!;
+    expect(bridge.rows.some((r) => r[0].includes("NVDA") && r[0].includes("口径存疑"))).toBe(true);
+    expect(
+      bridge.rows.some((r) => r[0].includes("剔除存疑样本") && r[1].includes("22.00 倍")),
+    ).toBe(true);
+    expect(bridge.rows.some((r) => r[0].includes("预测基准稀释股数") && r[1] === "1,750.00")).toBe(
+      true,
+    );
+    expect(out.metrics?.peer_multiple).toBeCloseTo(22.0, 4);
+    expect(out.notes).toContain("【同业口径审计】");
+    expect(out.warning).toContain("NVDA");
+    expect(out.notes).toContain("杜邦拆解");
+    expect(out.notes).toContain("76,852.00");
+    expect(out.notes).toContain("【营运资本基准】");
+    expect(out.notes).toContain("DSO");
+    expect(out.notes).toContain("DIO");
+    expect(out.notes).toContain("DPO");
   });
 });

@@ -322,4 +322,19 @@ describe("exportReport", () => {
     report.sections[0].chart!.series = [{ name: "B", values: [Number.NaN, 2] }];
     await expect(exportReport(report, "html")).rejects.toThrow();
   });
+
+  it("applies mixed wrapping class to wide descriptive tables in HTML export", async () => {
+    const report = makeBaseReport();
+    report.sections[0].tables.push({
+      slot: "technicals",
+      title: "已收盘日线（USD）",
+      rows: [
+        ["指标", "数值", "与现价或历史比较"],
+        ["20 日均线", "470.00", "较 20 日均线高 +2.36%，节前提前收盘半日市需待完整交易日复核"],
+      ],
+    });
+    const html = new TextDecoder().decode(await exportReport(report, "html"));
+    expect(html).toContain('<table class="mixed">');
+    expect(html).toContain(".mixed :is(th, td)");
+  });
 });

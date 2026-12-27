@@ -142,17 +142,59 @@ const TRACKING_QUERY_PARAMS = new Set([
   "msclkid",
   "srsltid",
   "ref",
+  "ref_src",
+  "igshid",
   "mc_cid",
   "mc_eid",
   "_hsenc",
   "_hsmi",
+  "edition",
+  "download",
 ]);
+
+const SEC_ACCESSION_RE = /(?:^|\/)(\d{10})-?(\d{2})-?(\d{6})(?:\/|$)/;
+const SEC_URL_HINT_RE = /(?:sec\.gov|sec-filings|edgar|10-[qk]|8-k)/i;
+
+/**
+ * Strip tracking query parameters from a URL for clean human-readable display
+ * while preserving the original host, path, and meaningful query parameters.
+ */
+export function cleanCitationDisplayUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    const kept: Array<[string, string]> = [];
+    for (const [k, v] of parsed.searchParams.entries()) {
+      const lower = k.toLowerCase();
+      if (
+        TRACKING_QUERY_PARAMS.has(lower) ||
+        lower.startsWith("utm_") ||
+        (lower === "source" && /^(?:openai|chatgpt)$/i.test(v.trim()))
+      ) {
+        continue;
+      }
+      kept.push([k, v]);
+    }
+    parsed.search = "";
+    for (const [k, v] of kept) {
+      parsed.searchParams.append(k, v);
+    }
+    if (parsed.pathname.length > 1 && parsed.pathname.endsWith("/")) {
+      parsed.pathname = parsed.pathname.replace(/\/+$/, "");
+    }
+    return parsed.toString();
+  } catch {
+    return trimmed;
+  }
+}
 
 /**
  * Canonicalize a citation URL for deduplication:
+ * - Normalizes SEC EDGAR accession numbers across sec.gov and corporate IR mirrors (.htm/.pdf)
  * - Normalizes scheme & host case and removes default ports
  * - Strips URL fragments (`#page=3`, `#section`) so citations to the same document merge
- * - Removes common tracking query parameters and sorts remaining query keys
+ * - Removes common tracking/edition query parameters and sorts remaining query keys
  * - Strips redundant trailing slashes on non-root paths
  */
 export function canonicalizeCitationUrl(rawUrl: string): string {
@@ -160,11 +202,21 @@ export function canonicalizeCitationUrl(rawUrl: string): string {
   if (!trimmed) return "";
   try {
     const parsed = new URL(trimmed);
+    if (SEC_URL_HINT_RE.test(`${parsed.hostname}${parsed.pathname}`)) {
+      const acc = SEC_ACCESSION_RE.exec(parsed.pathname);
+      if (acc) {
+        return `sec:accession:${acc[1]}-${acc[2]}-${acc[3]}`;
+      }
+    }
     parsed.hash = "";
     const kept: Array<[string, string]> = [];
     for (const [k, v] of parsed.searchParams.entries()) {
       const lower = k.toLowerCase();
-      if (TRACKING_QUERY_PARAMS.has(lower) || lower.startsWith("utm_")) {
+      if (
+        TRACKING_QUERY_PARAMS.has(lower) ||
+        lower.startsWith("utm_") ||
+        (lower === "source" && /^(?:openai|chatgpt)$/i.test(v.trim()))
+      ) {
         continue;
       }
       kept.push([k, v]);
@@ -183,6 +235,25 @@ export function canonicalizeCitationUrl(rawUrl: string): string {
   } catch {
     return trimmed;
   }
+}
+
+/**
+ * Collapse duplicate numeric citation tags within contiguous runs (e.g. `[7][7]` -> `[7]`,
+ * `[3][7][3]` -> `[3][7]`) after canonical URL merging.
+ */
+export function collapseDuplicateCitations(text: string): string {
+  return text.replace(/(?:\[\d+\]){2,}/g, (run) => {
+    const seen = new Set<string>();
+    const unique: string[] = [];
+    for (const match of run.matchAll(/\[\d+\]/g)) {
+      const tag = match[0];
+      if (!seen.has(tag)) {
+        seen.add(tag);
+        unique.push(tag);
+      }
+    }
+    return unique.join("");
+  });
 }
 
 /**

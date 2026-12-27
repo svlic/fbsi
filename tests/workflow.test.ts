@@ -1041,6 +1041,14 @@ describe("Broker & Peer-Aligned Valuation Selection Workflow", () => {
           text: JSON.stringify({
             industry: "服务器需求回暖 [industry:1]",
             competition: "面临AMD竞争 [industry:1]",
+            roadmap: [
+              [
+                "服务器CPU",
+                "Turin(Zen5) -> Venice(Zen6, 2nm) [industry:1]",
+                "能效与核心密度领先同期竞品 [industry:1]",
+                "2026H2-2027放量支撑份额提升",
+              ],
+            ],
             comparison: [["AMD", "数据中心高增 [industry:1]", "含GPU差异"]],
             balance: [],
             capacity: [],
@@ -1063,6 +1071,9 @@ describe("Broker & Peer-Aligned Valuation Selection Workflow", () => {
     expect(
       seenSearchPrompts.some((s) => s.includes("署名券商") && s.includes("常用主流估值方法")),
     ).toBe(true);
+    expect(seenSearchPrompts.some((s) => s.includes("产品路线图") && s.includes("≥15%"))).toBe(
+      true,
+    );
 
     // Verify quality step validates ForwardMultipleAssumptionsSchema
     const qualData = { ...data, industry: indRes };
@@ -1402,5 +1413,231 @@ describe("Broker & Peer-Aligned Valuation Selection Workflow", () => {
     const sourcesSec = doc.sections.find((s) => s.kind === "sources");
     const webSourceLines = sourcesSec!.text.split("\n").filter((l) => l.includes("https://"));
     expect(webSourceLines).toHaveLength(2);
+  });
+
+  it("deduplicates SEC accession mirrors, strips utm/edition display URLs, collapses [n][n], strips abstract/technicals duplicate leads, and renders roadmap exhibit", () => {
+    const steps: JobRecord["steps"] = {
+      business: {
+        title: "商业模式",
+        role: "业务分析师",
+        actor: "fundamental",
+        deps: [],
+        attempts: 1,
+        status: "Completed",
+        rounds: [
+          {
+            topic: "Q3 10-Q",
+            calls: [{ status: "completed", type: "search" }],
+            citations: {
+              "business:1": {
+                url: "https://ir.amd.com/financial-information/sec-filings/content/0000002488-26-000191/amd-20260926.pdf#page=18",
+                title: "AMD Q3 10-Q PDF",
+              },
+              "business:2": {
+                url: "https://www.sec.gov/Archives/edgar/data/2488/000000248826000191/amd-20260926.htm",
+                title: "AMD Q3 10-Q SEC",
+              },
+              "business:3": {
+                url: "https://ir.amd.com/news-events/press-releases/detail/1303/amd-q3?edition=20261103&utm_source=openai",
+                title: "AMD Q3 Press Release",
+              },
+              "business:4": {
+                url: "https://ir.amd.com/news-events/press-releases/detail/1303/amd-q3",
+                title: "AMD Q3 Press Release Clean",
+              },
+            },
+          },
+        ],
+      },
+      industry: {
+        title: "供需竞争",
+        role: "行业分析师",
+        actor: "fundamental",
+        deps: [],
+        attempts: 1,
+        status: "Completed",
+        rounds: [
+          {
+            topic: "Roadmap",
+            calls: [{ status: "completed", type: "search" }],
+            citations: {
+              "industry:1": {
+                url: "https://ir.amd.com/financial-information/sec-filings/content/0000002488-26-000191/amd-20260926.htm",
+                title: "AMD Q3 10-Q IR HTM",
+              },
+            },
+          },
+        ],
+      },
+      review: {
+        title: "终审",
+        role: "终审主管",
+        actor: "lead",
+        deps: [],
+        attempts: 1,
+        status: "Completed",
+        rounds: [
+          {
+            topic: "Review",
+            calls: [{ status: "completed", type: "search" }],
+            citations: {
+              "review:1": {
+                url: "https://newsroom.amd.com/news/meta-ai?utm_source=openai",
+                title: "Meta AI Update",
+              },
+            },
+          },
+        ],
+      },
+    };
+
+    const d: Record<string, unknown> = {
+      profile: {
+        name: "AMD",
+        industry: "Semiconductors",
+        currency: "USD",
+        date: "2026-12-25",
+        source: "Yahoo Finance",
+        summary: "Semiconductor designer",
+        peers: ["NVDA", "INTC"],
+      },
+      financials: {
+        currency: "USD",
+        date: "2025-12-31",
+        source: "Yahoo Finance",
+        rows: [
+          {
+            year: "2025-12-31",
+            revenue: 34_639,
+            net_income: 4_335,
+            operating_income: 3_694,
+            ebit: 4_272,
+            da: 3_115,
+            capex: 974,
+            ocf: 7_709,
+            cash: 10_550,
+            debt: 3_217,
+            shares: 1_630,
+            common_equity: 62_997,
+            total_assets: 76_852,
+          },
+        ],
+      },
+      prices: {
+        price: 481.1,
+        currency: "USD",
+        date: "2026-12-24",
+        source: "Yahoo Finance",
+        history: [
+          ["2026-11-30", 420],
+          ["2026-12-24", 481.1],
+        ],
+        technicals: [["指标", "数值", "与现价或历史比较"]],
+      },
+      peers: { source: "Yahoo Finance", date: "2026-12-24", multiples: {} },
+      consensus: { source: "Yahoo Finance", date: "2026-12-24" },
+      plan: { plan: "计划 [business:1]", topics: [] },
+      business: {
+        company:
+          "数据中心和CPU双轮驱动。[business:1][business:2]\n新闻稿披露增长。[business:3][business:4]",
+        segments: [],
+        customers: [],
+        findings: [],
+        events: "事件。[business:3]",
+      },
+      industry: {
+        industry: "行业空间。[industry:1]",
+        competition: "多线竞争。[industry:1]",
+        roadmap: [
+          [
+            "服务器CPU（EPYC）",
+            "Turin(Zen5) -> Venice(Zen6, 2nm) [industry:1]",
+            "能效与核心密度领先同期竞品 [industry:1]",
+            "2026H2-2027放量驱动份额提升",
+          ],
+        ],
+        comparison: [],
+        balance: [],
+        capacity: [],
+        method_benchmark: [],
+        findings: [],
+        method: "none",
+      },
+      quality: {
+        quality: "杜邦与现金流。[business:2]",
+        reconciliation: [],
+        drivers: [],
+        cycles: [],
+        findings: [],
+        forecast: "暂不估值。[business:2]",
+        method: "none",
+      },
+      review: {
+        abstract: "双轮驱动待复核。[business:3]\n核心预期差在估值倍数与现金流转化。[review:1]",
+        risk: "风险。[review:1]",
+        gap: "预期差。[review:1]",
+        brokers: [],
+        technicals:
+          "短期站上均线但节前量能待复核。[prices]\n待完整交易日量能确认后再评估突破有效性。[review:1]",
+        pricing: "估值。[valuation]",
+        judgement: "综合判断。[review:1]",
+        checkpoints: [
+          ["A", "B [review:1]", "C", "D"],
+          ["E", "F [review:1]", "G", "H"],
+        ],
+        strategy: [
+          ["短线", "条件 [prices]", "轻仓", "止损"],
+          ["长期", "回踩 [valuation]", "分批", "退出"],
+          ["观望", "待核 [prices]", "空仓", "取消"],
+        ],
+        calendar: [
+          ["Q+1", "A [review:1]", "B", "C"],
+          ["Q+2", "A [review:1]", "B", "C"],
+          ["Q+3", "A [review:1]", "B", "C"],
+          ["Q+4", "A [review:1]", "B", "C"],
+        ],
+      },
+    };
+    d.valuation = calculateValuationFromDeps(d);
+    const job: JobRecord = {
+      schemaVersion: 2,
+      id: "amd-r2-test",
+      symbol: "AMD",
+      name: "AMD",
+      market: "NASDAQ",
+      question: "",
+      mock: false,
+      status: "Completed",
+      start: "2026-12-25T00:00:00+08:00",
+      steps,
+    };
+
+    const doc = composeReport(job, d);
+
+    // 1. All 3 SEC accession mirrors merged to 1 sec.gov link; press release merged to 1; total 3 web sources; zero utm_source leaked
+    const sourcesSec = doc.sections.find((s) => s.kind === "sources")!;
+    const webLines = sourcesSec.text.split("\n").filter((l) => l.includes("https://"));
+    expect(webLines).toHaveLength(3);
+    expect(sourcesSec.text).not.toContain("utm_source");
+    expect(sourcesSec.text).not.toContain("edition=");
+    expect(
+      webLines.some((l) => l.includes("www.sec.gov/Archives/edgar/data/2488/000000248826000191")),
+    ).toBe(true);
+
+    // 2. Adjacent duplicate numeric citations collapsed ([n][n] -> [n])
+    const fullText = JSON.stringify(doc.sections);
+    expect(fullText).not.toMatch(/(\[\d+\])\1/);
+
+    // 3. Abstract & technicals duplicate leads stripped without losing unique citations
+    expect(doc.headline).toBe("双轮驱动待复核");
+    expect(doc.sections[0]!.text).not.toContain("双轮驱动待复核。");
+    const techSec = doc.sections.find((s) => s.kicker?.includes("量价验证"))!;
+    expect(techSec.title).toBe("短期站上均线但节前量能待复核");
+    expect(techSec.text).not.toContain("短期站上均线但节前量能待复核。");
+    expect(techSec.text).toContain("待完整交易日量能确认后再评估突破有效性");
+
+    // 4. Roadmap table rendered in Section 04
+    const indSec = doc.sections.find((s) => s.kicker?.includes("供需与竞争"))!;
+    expect(indSec.tables[0]?.title).toBe("核心业务产品路线图与代际竞争力");
   });
 });

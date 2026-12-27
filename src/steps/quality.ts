@@ -29,7 +29,7 @@ const FORWARD_BASIS_SPEC: ProseFieldSpec = {
   kind: "prose",
   name: "basis",
   description: "远期倍数定价依据",
-  maxChars: 600,
+  maxChars: 1200,
 };
 
 export const QUALITY_FIELDS: Readonly<Record<string, FieldSpec>> = {
@@ -37,7 +37,7 @@ export const QUALITY_FIELDS: Readonly<Record<string, FieldSpec>> = {
     kind: "prose",
     name: "quality",
     description:
-      "逐项核对最新10-Q/10-K的GAAP与非GAAP调节项（股权激励、并购摊销、客户权证冲减及潜在摊薄、分部与集团未分摊费用）及数据商EBIT与GAAP营业利润差异；并列单季与年初至今/滚动四季持续经营口径的自由现金流/净利润，分解备货、应收（账龄/周转天数/期后回款）、应付、资本开支与资金承诺压力测试；检验ROIC与资本成本、增量ROIC、ROE杜邦分解、净回购与每股自由现金流，并说明市值股数、当季加权股数与预测稀释股本的差异",
+      "逐项核对最新10-Q/10-K的GAAP与非GAAP调节项（股权激励SBC、并购摊销、客户权证冲减及潜在摊薄、分部与集团未分摊费用）及数据商EBIT与GAAP营业利润差异；并列单季与累计/TTM持续经营口径的FCF、扣SBC后所有者自由现金流（Owner FCF = OCF − CapEx − SBC）及利润转化率；按DSO/DIO/DPO分解营运资本变动，并列出采购承诺、未起租租赁与担保的逐年到期额与基准/悲观OCF覆盖测试；结合总资产完成ROE杜邦三因子、ROIC/增量ROIC检验，并确立唯一基准稀释股本桥供全文统一引用",
     maxChars: 900,
   },
   reconciliation: {
@@ -77,7 +77,7 @@ export const QUALITY_FIELDS: Readonly<Record<string, FieldSpec>> = {
     kind: "prose",
     name: "forecast",
     description:
-      "先构建分业务收入桥（由基年推至目标年，列示核心产品线的量价/收入/利润贡献，受订单与有效供给双重约束，未披露项给区间）与3—5年三表联动预测逻辑（分部毛利扣集团费用至税后净利与稀释EPS、营运资本、资本开支、融资与每股FCF、三情景股本）；严格分列实际费用率、基准预测费用率（须用研发/销售管理绝对费用预算检验降幅合理性）与现价反推值（明确非公司指引）；结合选定方法、历史分位与交叉指标校验估值并给出失效依据",
+      "先构建分业务新增收入桥（凡占收入≥15%或核心增量分部的增速与毛利率假设须显式锚定 industry.roadmap 中的产品代际周期与竞品对比结论，并对主要增量业务做“出货量×扣激励净单价”单位经济性校验，受订单与供给双重约束）与3—5年三表联动预测（并列GAAP、Non-GAAP与扣SBC所有者FCF；FCF须从GAAP净利出发加回非现金项再扣营运资本与CapEx，严禁在Non-GAAP净利上重复加回SBC/摊销；全篇统一采用基准稀释股本）；多业务公司附分部估值（SOTP）区间交叉验证，严格区分实际值、基准预测与现价反推值",
     maxChars: 900,
   },
 };
@@ -174,7 +174,7 @@ export const qualityStep: StepSlice = {
     let out = "";
     if ("reconciliation" in fields) {
       out +=
-        "reconciliation 须逐项列出可核实的调节与桥接行（最多8行）：(1) 数据商EBIT与GAAP营业利润差异（如有）；(2) GAAP到非GAAP毛利、营业费用、净利润与EPS调节（拆出SBC、收购摊销、客户权证冲减、分部与集团未分摊费用）；(3) 股本桥（市值股数 vs 当季稀释股数 vs 预测三情景股数）；(4) 基年到目标年分业务收入桥与3—5年利润/现金流联动要点。每行注明口径与引用；无差异项可省略。";
+        "reconciliation 须逐项列出可核实的调节与桥接行（最多8行）：(1) 数据商EBIT与GAAP营业利润差异（如有）；(2) GAAP到非GAAP毛利、营业费用、净利润与EPS调节（拆出SBC、收购摊销、客户权证冲减、分部与集团未分摊费用），并列扣SBC后所有者自由现金流（Owner FCF = OCF − CapEx − SBC）；(3) 唯一基准稀释股本桥（期末股数 + 预计SBC/权证稀释 − 回购 = 预测基准股本，全篇统一引用）；(4) 基年到目标年分业务收入桥（附单位经济性量价校验与产品路线图锚点）及采购承诺/租赁逐年到期与OCF覆盖测试。每行注明口径与引用；无差异项可省略。";
     }
     if ("findings" in fields) {
       out +=
@@ -196,13 +196,14 @@ export const qualityStep: StepSlice = {
         out +=
           `仅当 method 为 ${method} 时另给 assumptions 对象：` +
           `metric_year(目标前瞻财年整数，如 2027，优先对齐 consensus.estimates 与券商主流预测年份)、` +
-          `forward_metric(基准${isPe ? "远期每股盈利 EPS（财报币种/股）" : "远期收入（百万财报币种）"}，须由分业务收入桥、费用预算、税率与稀释股本逐项推导并与 consensus 独立核对)、` +
-          `multiple(基准目标${isPe ? "远期市盈率" : "远期 EV/销售额"}倍数，须参考分组同业 peers 远期倍数、历史估值分位及 industry.method_benchmark 中的合理券商倍数，结合盈利增速/利润率/ROIC/现金流率给出合理溢折价，不可仅凭2家同业中位数定价)、` +
+          `forward_metric(基准${isPe ? "远期每股盈利 EPS（财报币种/股）" : "远期收入（百万财报币种）"}，须由分业务收入桥、费用预算、税率与统一基准稀释股本逐项推导并与 consensus 独立核对)、` +
+          `multiple(基准目标${isPe ? "远期市盈率" : "远期 EV/销售额"}倍数，须参考剔除异常值后的分组同业 peers 远期倍数、历史估值分位及 industry.method_benchmark 中的合理券商倍数，结合盈利增速/利润率/ROIC/现金流率给出合理溢折价，不可直接沿用存疑异常值或仅凭2家同业中位数定价)、` +
           `bear_multiple 与 bull_multiple(悲观/乐观目标倍数，严格满足 bear_multiple < multiple < bull_multiple)、` +
           `可选 bear_metric 与 bull_metric(悲观/乐观${isPe ? "EPS" : "收入"}，满足 bear_metric <= forward_metric <= bull_metric)、` +
           `可选 discount_years(若锚定 2 年及以上远期如 2028/2030，填需折回现值的年数 0~5，否则 0 或 null)、` +
           `可选 discount_rate(折现率 0.05~0.25，默认 0.10)、` +
-          `basis(≤600字，引用 [quality:n]/[industry:n]/[peers]/[consensus]，清晰列示收入/毛利率/费用率(含研发与SG&A预算检验)/税率/三情景股本前提，以及目标倍数与历史分位/同业/交叉指标的校准依据)。`;
+          `可选 diluted_shares(目标财年基准稀释股数，单位百万股；若与最新财报期末股数不同，务必填入以确保全文股本与估值引擎完全统一)、` +
+          `basis(≤1200字，引用 [quality:n]/[industry:n]/[peers]/[consensus]，精炼引用串，清晰列示分业务产品路线图锚点与量价假设、毛利率/费用率(含研发与SG&A预算检验)/税率/唯一基准稀释股本/GAAP与扣SBC所有者FCF及多业务SOTP校准依据)。`;
       } else if (method === "dcf") {
         out +=
           "仅当 method 为 dcf 时另给 assumptions 对象，必填小数比例 growth(年收入增速 -0.3~0.5), wacc(0.07~0.25), terminal_growth(0~0.04), tax_rate(0~0.5)。" +

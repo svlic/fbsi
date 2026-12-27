@@ -99,7 +99,10 @@ export function searchLimit(
   if (step === "quality" && methodFor(data, valuationHooks) === "cycle") {
     // Cycle DCF schedules 2 dedicated search units alongside topic searches.
     limit = Math.max(limit, 5);
-  } else if (step === "industry" || step === "business" || step === "quality") {
+  } else if (step === "industry") {
+    // Industry schedules 2 dedicated units (full-portfolio product roadmap + valuation benchmark) alongside topics.
+    limit = Math.max(limit, 5);
+  } else if (step === "business" || step === "quality") {
     // Dedicated deep-research units alongside topic searches.
     limit = Math.max(limit, 4);
   }
@@ -423,7 +426,7 @@ export async function analyzeStep(
     if (step === "business") {
       state.units.push(
         createUnit(
-          "核查公司战略沿革、重大并购与产品迭代，单品与整机商业模式对毛利及现金占用的差异，核心大客户从规划到回款的订单进度（含集中度/权证/取消条款），以及管理层稳定性、近8—12季指引偏差、大股东/高管持股变动与薪酬一致性",
+          "核查公司战略沿革、重大并购与产品迭代，单品与整机商业模式对毛利及现金占用的差异，核心大客户从规划到回款的订单进度（含集中度/权证/取消条款），以及管理层稳定性、近8—12季指引偏差、Form 4/高管内部人交易与前五大机构股东变动、薪酬激励一致性及回购抵消股权激励稀释效果",
           0,
           null,
           { dedicated: true },
@@ -432,7 +435,15 @@ export async function analyzeStep(
     } else if (step === "industry") {
       state.units.push(
         createUnit(
-          "检索最新财报后3至6家署名券商及研究机构对本标的的估值方法、目标价与核心假设（注明PE/EV-EBITDA/EV-Sales/PB/SOTP/DCF及预测年份与倍数），并核查3/5/10年历史估值分位与分组同业（增速/毛利率/ROIC/现金流率对齐）的常用主流估值方法与适用条件",
+          "核查公司所有核心业务分部（凡占总收入≥15%或贡献主要利润/增量的产品线，严禁只查单一热点业务而遗漏传统基本盘）的在售代与未来1—2代产品路线图、架构与制程节点、公司技术日及权威第三方实测性能/能效/TCO与主要竞品（含客户自研）同代对比、平台导入与量产窗口，以及绝对货币金额口径的分细分市场TAM/SAM规模",
+          0,
+          null,
+          { dedicated: true },
+        ),
+      );
+      state.units.push(
+        createUnit(
+          "检索最新财报后3至6家署名券商及研究机构对本标的的估值方法、目标价与核心假设（注明PE/EV-EBITDA/EV-Sales/PB/SOTP/DCF及预测年份与倍数），核查3/5/10年历史估值分位、分组同业（核实异常远期PE并对齐增速/毛利率/ROIC/现金流率）的常用主流估值方法与多业务SOTP交叉估值参考",
           0,
           null,
           { dedicated: true },
@@ -460,7 +471,7 @@ export async function analyzeStep(
     } else if (step === "quality") {
       state.units.push(
         createUnit(
-          "核查最新10-Q/10-K的GAAP与非GAAP调节表（股权激励、并购摊销、客户权证冲减、分部与集团费用）、数据商EBIT与GAAP营业利润差额、单季与累计FCF转化及应收账龄/期后回款、ROIC与股本桥，以及分业务新增收入桥与3—5年三表联动预测依据",
+          "核查最新10-Q/10-K的GAAP与非GAAP调节表（股权激励、并购摊销、客户权证冲减、分部与集团费用）、数据商EBIT与GAAP营业利润差额、单季与累计FCF及扣SBC所有者自由现金流、应收账龄/DSO-DIO-DPO营运资本变动、采购承诺/租赁/担保逐年到期表与OCF覆盖能力、ROIC与ROE杜邦、统一预测稀释股本桥，以及分业务量价驱动的新增收入桥与3—5年三表联动预测依据",
           0,
           null,
           { dedicated: true },

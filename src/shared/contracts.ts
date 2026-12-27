@@ -149,7 +149,10 @@ export const FinancialRowSchema = z.object({
   common_equity: finiteNumber().nullable().optional(),
   minority_interest: finiteNumber().nullable().optional(),
   operating_income: finiteNumber().nullable().optional(),
+  total_assets: finiteNumber().nullable().optional(),
+  receivables: finiteNumber().nullable().optional(),
   inventory: finiteNumber().nullable().optional(),
+  payables: finiteNumber().nullable().optional(),
   gross_profit: finiteNumber().nullable().optional(),
   eps: finiteNumber().nullable().optional(),
   source: z.string().optional(),
@@ -217,6 +220,8 @@ export const PeerMultiplesSchema = z.object({
   gross_margin: finiteNumber().optional(),
   operating_margin: finiteNumber().optional(),
   roe: finiteNumber().optional(),
+  forward_eps: finiteNumber().optional(),
+  anomaly_note: z.string().optional(),
 });
 export type PeerMultiples = z.infer<typeof PeerMultiplesSchema>;
 
@@ -429,7 +434,8 @@ export const ForwardMultipleAssumptionsSchema = z
     bull_metric: finiteNumber().gt(0).nullable().optional(),
     discount_years: finiteNumber().min(0).max(5).nullable().optional(),
     discount_rate: finiteNumber().min(0.05).max(0.25).nullable().optional(),
-    basis: z.string().min(1).max(600),
+    diluted_shares: finiteNumber().gt(0).nullable().optional(),
+    basis: z.string().min(1).max(1200),
   })
   .superRefine((v, ctx) => {
     if (!(v.bear_multiple < v.multiple && v.multiple < v.bull_multiple)) {

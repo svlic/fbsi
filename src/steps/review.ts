@@ -48,7 +48,7 @@ export const REVIEW_FIELDS: Readonly<Record<string, FieldSpec>> = {
     kind: "prose",
     name: "pricing",
     description:
-      "严格分列【实际披露值】、【基准预测假设（注明收入/费用预算/税率/股本前提）】与【现价反推隐含值（明确非公司指引）】；结合 [valuation] 中的二维敏感性矩阵与多维度交叉验证（EV/EBITDA、FCF收益率、PEG、反向DCF），量化倍数压缩下的下行损失与不同买价的风险回报及要求回报买入门槛，说明最脆弱假设与模型失效条件",
+      "承接前文基准预测（简短指代，不重复复述完整收入与业绩背景），严格分列【实际披露值】、【基准预测假设（与 quality 保持完全一致的基准稀释股本、费用预算与税率）】与【现价反推隐含值（明确非公司指引）】；结合 [valuation] 二维敏感性矩阵、多维度交叉验证（EV/EBITDA、扣SBC所有者FCF收益率、PEG、反向DCF及多业务SOTP区间）与剔除异常样本后的同业倍数，量化倍数压缩下的下行损失与不同买价的风险回报及要求回报买入门槛，说明最脆弱假设与模型失效条件",
     maxChars: 900,
   },
   judgement: {
