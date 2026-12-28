@@ -965,3 +965,215 @@ describe("Forward multiple valuation (forward_pe & forward_ev_sales) and DCF nor
     expect(out.notes).toContain("DPO");
   });
 });
+
+describe("Quarterly / TTM-First Valuation Priority", () => {
+  const spcxLikeFinancials = {
+    currency: "USD",
+    date: "2025-12-31",
+    rows: [
+      {
+        year: "2025-12-31",
+        revenue: 18_674,
+        gross_profit: 9_223,
+        operating_income: -2_064,
+        ebit: -2_274,
+        net_income: -4_937,
+        da: 6_701,
+        capex: 20_906,
+        ocf: 6_785,
+        delta_nwc: -2_089,
+        cash: 24_747,
+        debt: 23_318,
+        shares: 13_075.87,
+        common_equity: 2_573,
+        total_assets: 92_079,
+        receivables: 1_579,
+        inventory: 2_416,
+        payables: 11_792,
+      },
+    ],
+    quarters: [
+      {
+        year: "2025-12-31",
+        revenue: 4_960,
+        gross_profit: 2_458,
+        operating_income: -1_349,
+        ebit: -1_770,
+        net_income: -2_347,
+        da: 1_917,
+        capex: 6_964,
+        ocf: 2_665,
+        delta_nwc: -1_634,
+        cash: 24_747,
+        debt: 23_318,
+        shares: 13_075.87,
+        common_equity: 2_573,
+        total_assets: 92_079,
+        receivables: 1_579,
+        inventory: 2_416,
+        payables: 11_792,
+      },
+      {
+        year: "2026-03-31",
+        revenue: 4_694,
+        gross_profit: 2_306,
+        operating_income: -1_954,
+        ebit: -3_606,
+        net_income: -4_276,
+        da: 2_442,
+        capex: 10_114,
+        ocf: 1_047,
+        delta_nwc: -374,
+        cash: 23_675,
+        debt: 30_603,
+        shares: 13_075.87,
+        common_equity: 34_533,
+        total_assets: 102_094,
+        receivables: 1_833,
+        inventory: 2_588,
+        payables: 10_002,
+      },
+      {
+        year: "2026-06-30",
+        revenue: 7_814,
+        gross_profit: 4_319,
+        operating_income: -141,
+        ebit: 111,
+        net_income: -541,
+        da: 2_848,
+        capex: 19_238,
+        ocf: 2_419,
+        delta_nwc: 894,
+        cash: 100_009,
+        debt: 39_708,
+        shares: 13_176,
+        common_equity: 127_224,
+        total_assets: 192_770,
+        receivables: 3_596,
+        inventory: 2_718,
+        payables: 8_243,
+      },
+      {
+        year: "2026-09-30",
+        revenue: 14_575,
+        gross_profit: 9_097,
+        operating_income: 2_794,
+        ebit: 4_689,
+        net_income: 4_404,
+        da: 3_644,
+        capex: 19_603,
+        ocf: 9_631,
+        delta_nwc: -895,
+        cash: 89_855,
+        debt: 39_218,
+        shares: 13_579,
+        common_equity: 176_768,
+        total_assets: 254_045,
+        receivables: 4_772,
+        inventory: 2_891,
+        payables: 13_259,
+      },
+    ],
+  };
+
+  it("computes turnaround cash runway, current_multiples, ROE/ROIC, DSO/DIO/DPO, and inflection note from latest TTM/quarter instead of stale annuals", () => {
+    const out = calculate(
+      { industry: "Aerospace & Defense", currency: "USD" },
+      spcxLikeFinancials,
+      { price: 155.15, currency: "USD", date: "2026-12-24" },
+      null,
+      null,
+      null,
+      null,
+    );
+
+    expect(() => ValuationOutputSchema.parse(out)).not.toThrow();
+    expect(out.metrics?.framework).toBe("turnaround");
+    expect(out.as_of).toBe("2026-09-30");
+    // TTM burn = 55,919 - 15,762 = 40,157; Q3 cash = 89,855 -> 26.85 months (not stale FY25 21.03 months)
+    expectClose(out.metrics?.cash_runway_months ?? 0, (89_855 * 12) / 40_157, "TTM runway");
+    expect(out.summary).toContain("滚动四季（截至 2026-09-30 TTM）现金净消耗");
+    expect(out.summary).toContain("89,855.00");
+
+    // current_multiples uses Q3 shares (13,579) and TTM revenue (32,043) -> 65.75x P/S (not stale 108.64x)
+    const curMult = out.tables.find((t) => t.slot === "current_multiples")!;
+    expect(curMult.title).toContain("滚动四季 TTM");
+    expect(curMult.rows[1]![2]).toBe("2,106,781.85");
+    expect(curMult.rows[1]![4]).toBe("65.75");
+
+    // Inflection note + TTM capital/working-capital notes
+    expect(out.notes).toContain("【盈利拐点提示】最新单季（2026-09-30）已实现经营盈利");
+    expect(out.notes).toContain("资本回报参考：滚动四季（截至 2026-09-30 TTM）期末 ROE");
+    expect(out.notes).toContain("254,045.00");
+    expect(out.notes).toContain("营运资本基准：滚动四季（截至 2026-09-30 TTM）期末静态周转");
+    expect(out.warning).toBeUndefined();
+  });
+
+  it("upgrades stale-annual turnaround to dcf framework when post-annual TTM EBIT turns positive", () => {
+    const turningProfitable = {
+      ...spcxLikeFinancials,
+      quarters: spcxLikeFinancials.quarters.map((q) => ({
+        ...q,
+        ebit: 2_500,
+        operating_income: 2_400,
+        net_income: 2_000,
+      })),
+    };
+    expect(framework({ industry: "Aerospace & Defense" }, turningProfitable, "2026-12-24")).toBe(
+      "dcf",
+    );
+  });
+
+  it("uses newest post-annual quarter equity & shares for financial P/B and checks staleness against latest quarter", () => {
+    const bankFinancials = {
+      currency: "USD",
+      date: "2024-12-31",
+      rows: [
+        {
+          year: "2024-12-31",
+          revenue: 10_000,
+          net_income: 2_000,
+          ebit: 3_000,
+          da: 100,
+          capex: 100,
+          ocf: 2_200,
+          cash: 5_000,
+          debt: 10_000,
+          shares: 1_000,
+          common_equity: 20_000,
+        },
+      ],
+      quarters: [
+        {
+          year: "2026-09-30",
+          revenue: 3_200,
+          net_income: 750,
+          ebit: 1_000,
+          da: 30,
+          capex: 30,
+          ocf: 800,
+          cash: 6_500,
+          debt: 11_000,
+          shares: 1_000,
+          common_equity: 25_000,
+        },
+      ],
+    };
+    const out = calculate(
+      { industry: "Banks - Regional", currency: "USD" },
+      bankFinancials,
+      // >550 days after 2024-12-31 annual, but only 85 days after 2026-09-30 quarter!
+      { price: 50, currency: "USD", date: "2026-12-24" },
+      null,
+      null,
+      null,
+      null,
+    );
+    expect(out.metrics?.framework).toBe("financial");
+    expect(out.as_of).toBe("2026-09-30");
+    // Book per share = 25,000 / 1,000 = 25 -> P/B = 2.0 (not stale 20 -> 2.5)
+    expectClose(out.metrics?.book_per_share ?? 0, 25, "Q3 book_per_share");
+    expectClose(out.metrics?.pb_ratio ?? 0, 2, "Q3 pb_ratio");
+    expect(out.warning).toBeUndefined();
+  });
+});

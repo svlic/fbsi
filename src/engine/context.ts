@@ -5,6 +5,7 @@
 
 import { collectReferences } from "../shared/citations.js";
 import type {
+  FinancialRow,
   FinancialSnapshot,
   JobRecord,
   ResearchUnit,
@@ -20,6 +21,7 @@ import {
   type StepKey,
   type StepValuationHooks,
 } from "../steps/index.js";
+import { latestQuarterlyTtm } from "../valuation/index.js";
 
 /** Single-source note truncation limit (Fixes Drift #3). */
 export const NOTE_TRUNCATE_LIMIT = 600;
@@ -39,6 +41,137 @@ const DEEP_PRUNE_TABLES = [
 ] as const;
 
 const CITATION_REF_RE = /\[([a-z]+:\d+)\]/g;
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+function isoDayDiff(a: string, b: string): number {
+  const ta = Date.parse(`${a}T00:00:00Z`);
+  const tb = Date.parse(`${b}T00:00:00Z`);
+  if (!Number.isFinite(ta) || !Number.isFinite(tb)) return Number.NaN;
+  return Math.round((ta - tb) / 86_400_000);
+}
+
+function pickFiniteFields(
+  row: FinancialRow,
+  keys: readonly (keyof FinancialRow)[],
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const k of keys) {
+    const val = row[k];
+    if (typeof val === "number" && Number.isFinite(val)) {
+      out[k] = round2(val);
+    }
+  }
+  return out;
+}
+
+/**
+ * Build a compact, deterministic quarterly + TTM baseline summary so every LLM step
+ * anchors on the freshest post-annual disclosures rather than stale annual filings.
+ */
+function buildLatestFinancialSnapshot(
+  fin: Partial<FinancialSnapshot>,
+  quoteIso?: string | null,
+): Record<string, unknown> | null {
+  const snap = latestQuarterlyTtm(fin, quoteIso);
+  if (!snap.latestQuarter) return null;
+
+  const annualRows = Array.isArray(fin.rows) ? fin.rows : [];
+  const latestAnnual = annualRows.length > 0 ? annualRows[annualRows.length - 1] : null;
+  const annualYear = typeof latestAnnual?.year === "string" ? latestAnnual.year : (fin.date ?? "—");
+  const latestQ = snap.latestQuarter;
+
+  const quarters = (Array.isArray(fin.quarters) ? fin.quarters : [])
+    .filter((q) => q && typeof q.year === "string" && (!quoteIso || q.year <= quoteIso))
+    .sort((a, b) => (a.year < b.year ? -1 : a.year > b.year ? 1 : 0));
+  const findPrior = (days: number): FinancialRow | null => {
+    for (let i = quarters.length - 1; i >= 0; i--) {
+      const q = quarters[i]!;
+      const diff = isoDayDiff(latestQ.year, q.year);
+      if (Math.abs(diff - days) <= 16) return q;
+    }
+    return null;
+  };
+  const prevQ = findPrior(91);
+  const yoyQ = findPrior(365);
+
+  const qMetrics: Record<string, unknown> = {
+    date: latestQ.year,
+    ...pickFiniteFields(latestQ, [
+      "revenue",
+      "gross_profit",
+      "operating_income",
+      "ebit",
+      "net_income",
+      "eps",
+      "ocf",
+      "capex",
+      "cash",
+      "debt",
+      "shares",
+    ]),
+  };
+  if (typeof latestQ.ocf === "number" && typeof latestQ.capex === "number") {
+    qMetrics.fcf = round2(latestQ.ocf - latestQ.capex);
+  }
+  if (typeof latestQ.cash === "number" && typeof latestQ.debt === "number") {
+    qMetrics.net_debt = round2(latestQ.debt - latestQ.cash);
+  }
+  if (typeof latestQ.revenue === "number" && latestQ.revenue > 0) {
+    qMetrics.annualized_revenue = round2(latestQ.revenue * 4);
+    if (typeof prevQ?.revenue === "number" && prevQ.revenue > 0) {
+      qMetrics.revenue_qoq_pct = `${((latestQ.revenue / prevQ.revenue - 1) * 100).toFixed(1)}%`;
+    }
+    if (typeof yoyQ?.revenue === "number" && yoyQ.revenue > 0) {
+      qMetrics.revenue_yoy_pct = `${((latestQ.revenue / yoyQ.revenue - 1) * 100).toFixed(1)}%`;
+    }
+  }
+
+  const out: Record<string, unknown> = {
+    priority_rule: `最新季报（${latestQ.year}）新于最近年报（${annualYear}）：经营规模、盈利质量、现金流、资本结构（现金/债务/股本）及估值基期须优先采用最新单季与滚动四季（TTM）口径，年报仅作历史趋势对照。`,
+    latest_quarter: qMetrics,
+  };
+
+  if (snap.ttm) {
+    const ttmObj: Record<string, unknown> = {
+      as_of: snap.ttm.year,
+      ...pickFiniteFields(snap.ttm, [
+        "revenue",
+        "gross_profit",
+        "operating_income",
+        "ebit",
+        "net_income",
+        "da",
+        "capex",
+        "ocf",
+        "delta_nwc",
+        "cash",
+        "debt",
+        "shares",
+        "common_equity",
+        "total_assets",
+      ]),
+    };
+    if (typeof snap.ttm.ocf === "number" && typeof snap.ttm.capex === "number") {
+      ttmObj.fcf = round2(snap.ttm.ocf - snap.ttm.capex);
+    }
+    if (typeof snap.ttm.cash === "number" && typeof snap.ttm.debt === "number") {
+      ttmObj.net_debt = round2(snap.ttm.debt - snap.ttm.cash);
+    }
+    if (
+      typeof snap.ttm.revenue === "number" &&
+      typeof latestAnnual?.revenue === "number" &&
+      latestAnnual.revenue > 0
+    ) {
+      ttmObj.vs_latest_annual_revenue_pct = `${((snap.ttm.revenue / latestAnnual.revenue - 1) * 100).toFixed(1)}%`;
+    }
+    out.ttm = ttmObj;
+  }
+
+  return out;
+}
 
 /** Provide an explicit fiscal-to-calendar hint when fiscal year-end is not Dec 31. */
 export function fiscalCalendarHint(data: Record<string, unknown>): string | null {
@@ -84,6 +217,7 @@ function isReviewCoreValuationTable(table: TableBlock): boolean {
       table.slot === "dcf_bridge" ||
       table.slot === "dcf_sensitivity" ||
       table.slot === "trailing_pe" ||
+      table.slot === "current_multiples" ||
       table.slot === "relative_valuation" ||
       table.slot === "forward_valuation" ||
       table.slot === "forward_sensitivity" ||
@@ -94,6 +228,7 @@ function isReviewCoreValuationTable(table: TableBlock): boolean {
     table.title.startsWith("基准估值") ||
     table.title.startsWith("每股价值敏感性") ||
     table.title.startsWith("滚动盈利") ||
+    table.title.startsWith("现价倍数") ||
     table.title.startsWith("同业") ||
     table.title.includes("估值桥") ||
     table.title.includes("敏感性矩阵") ||
@@ -128,6 +263,20 @@ export function contextFor(
       }
     }
     materials[k] = pruned;
+  }
+
+  // Attach pre-computed latest-quarter + TTM snapshot BEFORE any quarterly pruning
+  // so every LLM step anchors on the freshest quarterly/TTM baseline instead of stale annuals.
+  if (materials.financials && data.financials && typeof data.financials === "object") {
+    const pricesObj = data.prices as { date?: unknown } | undefined;
+    const quoteIso = typeof pricesObj?.date === "string" ? pricesObj.date : null;
+    const latestSnap = buildLatestFinancialSnapshot(
+      data.financials as Partial<FinancialSnapshot>,
+      quoteIso,
+    );
+    if (latestSnap) {
+      materials.financials.latest_snapshot = latestSnap;
+    }
   }
 
   // Prune profile.summary aggressively: only plan depth=0 search needs an 800-char overview.

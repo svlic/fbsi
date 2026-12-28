@@ -1268,21 +1268,6 @@ export function createMarketDataAdapter(deps: MarketDataAdapterDeps = {}): Marke
       source: `Yahoo Finance · ${symbol} 年报（供应商期末标签，百万货币单位及百万期末普通股）`,
     };
 
-    const hasNull = rows.some((r) => Object.values(r).some((v) => v === null));
-    if (!currency || rows.length < 2 || hasNull) {
-      let warning = "财报币种、期数或字段不足，空值非零。";
-      const groups: Array<[string, readonly (keyof FinancialRow)[]]> = [
-        ["现金流量表", ["da", "capex", "ocf", "delta_nwc"]],
-        ["资产负债表", ["cash", "debt", "shares", "common_equity"]],
-      ];
-      for (const [label, keys] of groups) {
-        if (rows.every((r) => keys.every((k) => r[k] == null))) {
-          warning += `${label}数据不可用。`;
-        }
-      }
-      result.warning = warning;
-    }
-
     let quarters: FinancialRow[] = [];
     const quarterlyIncome = await optionalStatement(symbol, "quarterly_income_stmt");
     if (quarterlyIncome && collectColumns(quarterlyIncome).length > 0) {
@@ -1346,6 +1331,75 @@ export function createMarketDataAdapter(deps: MarketDataAdapterDeps = {}): Marke
       const trimmed = quarters.slice(-12);
       result.quarters = trimmed;
       result.source += `（单季截至 ${trimmed[trimmed.length - 1].year}，EPS 为每股金额）`;
+    }
+
+    // Separate real degradation (`warning` -> Partial) from non-fatal earlier historical gaps
+    // (`advisories` -> Completed). For example, recent IPO S-1 filings routinely report 3 years
+    // of income/cashflow statements with only 2 years of balance sheets, leaving the oldest year's
+    // balance sheet null while recent annuals and post-annual TTM quarters are completely intact.
+    const rowHasNull = (r: FinancialRow): boolean => Object.values(r).some((v) => v === null);
+    const latestAnnual = rows[rows.length - 1]!;
+    const latestAnnualComplete = !rowHasNull(latestAnnual);
+    const incompleteAnnualRows = rows.filter(rowHasNull);
+    const completeAnnualCount = rows.length - incompleteAnnualRows.length;
+    const recentQuarters = result.quarters ?? [];
+    let hasCompleteRecentTtm = false;
+    for (let end = recentQuarters.length; end >= 4; end--) {
+      const win = recentQuarters.slice(end - 4, end);
+      if (win[3]!.year <= latestAnnual.year) break;
+      if (win.some(rowHasNull)) continue;
+      let consecutive = true;
+      for (let i = 1; i < win.length; i++) {
+        const prev = parseIsoDate(win[i - 1]!.year);
+        const curr = parseIsoDate(win[i]!.year);
+        if (!prev || !curr) {
+          consecutive = false;
+          break;
+        }
+        const gap = diffIsoDays(curr, prev);
+        if (gap < 75 || gap > 110) {
+          consecutive = false;
+          break;
+        }
+      }
+      if (consecutive) {
+        hasCompleteRecentTtm = true;
+        break;
+      }
+    }
+
+    const coreDegraded =
+      !currency ||
+      !latestAnnualComplete ||
+      ((rows.length < 2 || completeAnnualCount < 2) && !hasCompleteRecentTtm);
+
+    if (coreDegraded) {
+      let warning = "财报币种、期数或字段不足，空值非零。";
+      const groups: Array<[string, readonly (keyof FinancialRow)[]]> = [
+        ["现金流量表", ["da", "capex", "ocf", "delta_nwc"]],
+        ["资产负债表", ["cash", "debt", "shares", "common_equity"]],
+      ];
+      for (const [label, keys] of groups) {
+        if (rows.every((r) => keys.every((k) => r[k] == null))) {
+          warning += `${label}数据不可用。`;
+        }
+      }
+      result.warning = warning;
+    } else if (incompleteAnnualRows.length > 0 || rows.length < 2) {
+      const advisories: string[] = [];
+      if (incompleteAnnualRows.length > 0) {
+        advisories.push(
+          `历史早期年报（${incompleteAnnualRows.map((r) => r.year).join("、")}）部分字段缺失（空值非零），近期核心财报数据完整。`,
+        );
+      }
+      if (rows.length < 2 && hasCompleteRecentTtm) {
+        advisories.push(
+          `年度财报仅覆盖 ${latestAnnual.year} 一期，但年报后滚动四季（TTM）财报数据完整。`,
+        );
+      }
+      if (advisories.length > 0) {
+        result.advisories = advisories;
+      }
     }
 
     return result;

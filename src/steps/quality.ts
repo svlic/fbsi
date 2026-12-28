@@ -37,7 +37,7 @@ export const QUALITY_FIELDS: Readonly<Record<string, FieldSpec>> = {
     kind: "prose",
     name: "quality",
     description:
-      "逐项核对最新10-Q/10-K的GAAP与非GAAP核心调节项（股权激励SBC、并购摊销、客户权证冲减、分部与集团未分摊费用）；仅当数据商EBIT与GAAP营业利润存在可查明原因的重大偏差时简述原因（勿写“数据商未提供调节桥”等无效说明）；并列单季与累计/TTM持续经营自由现金流（FCF）、扣SBC后所有者自由现金流（Owner FCF = OCF − CapEx − SBC）及利润转化率；按DSO/DIO/DPO分解营运资本变动，列示采购承诺、租赁与担保到期覆盖能力；完成ROE杜邦与ROIC/增量ROIC检验——若短期应付或现金波动扭曲增量ROIC，须进一步剔除短期营运资本扰动或估算稳态项目资本回报区间以给出建设性结论，并确立唯一基准稀释股本桥",
+      "优先以最新 10-Q 单季与滚动四季（TTM）原表为主基准（参考 materials.financials.latest_snapshot，年报仅作历史趋势参照），逐项核对GAAP与非GAAP核心调节项（股权激励SBC、并购摊销、客户权证冲减、分部与集团未分摊费用）；仅当数据商EBIT与GAAP营业利润存在可查明原因的重大偏差时简述原因（勿写“数据商未提供调节桥”等无效说明）；并列最新单季与滚动四季（TTM）/累计持续经营自由现金流（FCF）、扣SBC后所有者自由现金流（Owner FCF = OCF − CapEx − SBC）及利润转化率；基于最新季报资产负债表与TTM流量按DSO/DIO/DPO分解营运资本变动，列示采购承诺、租赁与担保到期覆盖能力；基于最新季报净资产/总资产与TTM盈利完成ROE杜邦与ROIC/增量ROIC检验——若短期应付或现金波动扭曲增量ROIC，须进一步剔除短期营运资本扰动或估算稳态项目资本回报区间以给出建设性结论，并以最新季报期末股本确立唯一基准稀释股本桥",
     maxChars: 900,
   },
   reconciliation: {
@@ -77,7 +77,7 @@ export const QUALITY_FIELDS: Readonly<Record<string, FieldSpec>> = {
     kind: "prose",
     name: "forecast",
     description:
-      "先构建分业务新增收入桥（凡占收入≥15%或核心增量分部的增速与毛利率假设须显式锚定 product.roadmap 中的产品代际周期与竞品对比结论，并对主要增量业务做“出货量×扣激励净单价”单位经济性校验，受订单与供给双重约束）与3—5年三表联动预测（并列GAAP、Non-GAAP与扣SBC所有者FCF；FCF须从GAAP净利出发加回非现金项再扣营运资本与CapEx，严禁在Non-GAAP净利上重复加回SBC/摊销；全篇统一采用基准稀释股本）；多业务公司附分部估值（SOTP）区间交叉验证，用自然叙述区分历史实际值、基准预测与现价反推值",
+      "以最新单季年化/滚动四季（TTM）规模与趋势为起点（年报仅作历史对照），构建分业务新增收入桥（凡占最新单季/TTM收入≥15%或核心增量分部的增速与毛利率假设须显式锚定 product.roadmap 中的产品代际周期与竞品对比结论，并对主要增量业务做“出货量×扣激励净单价”单位经济性校验，受订单与供给双重约束）与3—5年三表联动预测（并列GAAP、Non-GAAP与扣SBC所有者FCF；FCF须从GAAP净利出发加回非现金项再扣营运资本与CapEx，严禁在Non-GAAP净利上重复加回SBC/摊销；全篇统一采用基于最新季报的基准稀释股本）；多业务公司附分部估值（SOTP）区间交叉验证，用自然叙述区分最新季报/TTM实际值、基准预测与现价反推值",
     maxChars: 900,
   },
 };

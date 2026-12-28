@@ -21,12 +21,12 @@ import {
 } from "../shared/contracts.js";
 import {
   APPLICABLE,
-  classifyMethod,
   consecutiveQuarters,
   daysBetween,
   diff,
   extractStatements,
   fmt,
+  framework,
   type IsoDate,
   METHOD_NAMES,
   parseIsoDate,
@@ -231,7 +231,7 @@ export function relativeInputs(
     pb: [toNumber(latest.common_equity), 0, "普通股权益"],
   };
 
-  const method = classifyMethod(profile, annual);
+  const method = framework(profile, financials, quote);
   const applicableKeys: readonly RelativeMethodKey[] =
     method in APPLICABLE
       ? (APPLICABLE[method as keyof typeof APPLICABLE] as readonly RelativeMethodKey[])
@@ -456,7 +456,7 @@ export function forwardRelativeInputs(
   }
 
   const annual = rows[rows.length - 1]!;
-  const frameworkCat = classifyMethod(profile, annual);
+  const frameworkCat = framework(profile, financials, quote);
   if (frameworkCat === "incomplete") return {};
 
   const rawQuarters = Array.isArray((financials as Record<string, unknown>).quarters)

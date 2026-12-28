@@ -759,5 +759,100 @@ describe("Architectural upgrades — advisories, 14-node DAG (product + verify),
     expect(METHODS.forward_pe).not.toContain("industry.roadmap");
     expect(DEFAULT_PROMPTS["step.review.strategy"]).not.toContain("要求回报买价上限");
     expect(DEFAULT_PROMPTS["step.review.strategy"]).toContain("严禁重复“以组合净资产为分母”");
+    expect(DEFAULT_PROMPTS["rules.shared"]).toContain("最新季报与滚动四季（TTM）优先");
+    expect(METHODS.turnaround).toContain("滚动四季 TTM");
+  });
+
+  it("injects deterministic latest_snapshot (latest quarter + TTM) into LLM context even when quarters are pruned", async () => {
+    const { contextFor } = await import("../src/engine/context.js");
+    const steps = createInitialSteps();
+    const job: Pick<JobRecord, "start" | "symbol" | "name" | "question" | "steps"> = {
+      start: "2026-12-28T08:00:00Z",
+      symbol: "SPCX",
+      name: "SpaceX",
+      question: "评估估值与现金流",
+      steps,
+    };
+    const data: Record<string, unknown> = {
+      prices: { date: "2026-12-24", price: 155.15, currency: "USD" },
+      financials: {
+        currency: "USD",
+        date: "2025-12-31",
+        rows: [{ ...BASE_ROW, year: "2025-12-31", revenue: 18_674, cash: 24_747, shares: 13_075 }],
+        quarters: [
+          {
+            ...BASE_ROW,
+            year: "2025-09-30",
+            revenue: 5_576,
+            ocf: 3_769,
+            capex: 6_955,
+            cash: null,
+            shares: null,
+          },
+          {
+            ...BASE_ROW,
+            year: "2025-12-31",
+            revenue: 4_960,
+            ocf: 2_665,
+            capex: 6_964,
+            cash: 24_747,
+            debt: 23_318,
+            shares: 13_075,
+          },
+          {
+            ...BASE_ROW,
+            year: "2026-03-31",
+            revenue: 4_694,
+            ocf: 1_047,
+            capex: 10_114,
+            cash: 23_675,
+            debt: 30_603,
+            shares: 13_075,
+          },
+          {
+            ...BASE_ROW,
+            year: "2026-06-30",
+            revenue: 7_814,
+            ocf: 2_419,
+            capex: 19_238,
+            cash: 100_009,
+            debt: 39_708,
+            shares: 13_176,
+          },
+          {
+            ...BASE_ROW,
+            year: "2026-09-30",
+            revenue: 14_575,
+            ocf: 9_631,
+            capex: 19_603,
+            cash: 89_855,
+            debt: 39_218,
+            shares: 13_579,
+          },
+        ],
+      },
+    };
+    const ctx = contextFor("quality", job, data, {
+      title: "test",
+      kind: "search",
+      depth: 1,
+      status: "Pending",
+      attempts: 0,
+    });
+    const finMat = (ctx.materials as Record<string, Record<string, unknown>>).financials!;
+    const snap = finMat.latest_snapshot as Record<string, unknown>;
+    expect(snap).toBeDefined();
+    expect(String(snap.priority_rule)).toContain("2026-09-30");
+    const lq = snap.latest_quarter as Record<string, unknown>;
+    expect(lq.date).toBe("2026-09-30");
+    expect(lq.annualized_revenue).toBe(58_300);
+    expect(lq.revenue_qoq_pct).toBe("86.5%");
+    expect(lq.revenue_yoy_pct).toBe("161.4%");
+    const ttm = snap.ttm as Record<string, unknown>;
+    expect(ttm.as_of).toBe("2026-09-30");
+    expect(ttm.revenue).toBe(32_043);
+    expect(ttm.fcf).toBe(-40_157);
+    expect(ttm.cash).toBe(89_855);
+    expect(ttm.vs_latest_annual_revenue_pct).toBe("71.6%");
   });
 });

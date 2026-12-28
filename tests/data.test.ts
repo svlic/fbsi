@@ -1296,4 +1296,152 @@ describe("MarketDataAdapter — 21 edge-case scenarios", () => {
     expect(peers.warning).toBeUndefined();
     expect(peers.advisories?.some((a) => a.includes("NVDA"))).toBe(true);
   });
+
+  it("24. emits advisories instead of Partial warning when only earliest historical year lacks balance sheet (IPO S-1 pattern) or when post-annual TTM is complete", async () => {
+    // SPCX-like S-1 filing: 3 years of income/cashflow (2023-2025), 2 years of balance sheet (2024-2025)
+    const s1Statements: Partial<Record<StatementKind, StatementTable>> = {
+      income_stmt: {
+        "Total Revenue": { "2023-12-31": 10_387e6, "2024-12-31": 14_015e6, "2025-12-31": 18_674e6 },
+        "Net Income": { "2023-12-31": -4_628e6, "2024-12-31": 791e6, "2025-12-31": -4_937e6 },
+        EBIT: { "2023-12-31": -3_298e6, "2024-12-31": 1_822e6, "2025-12-31": -2_274e6 },
+      },
+      cashflow: {
+        "Operating Cash Flow": {
+          "2023-12-31": 4_520e6,
+          "2024-12-31": 5_776e6,
+          "2025-12-31": 6_785e6,
+        },
+        "Capital Expenditure": {
+          "2023-12-31": -4_415e6,
+          "2024-12-31": -11_163e6,
+          "2025-12-31": -20_906e6,
+        },
+        "Depreciation And Amortization": {
+          "2023-12-31": 2_635e6,
+          "2024-12-31": 3_824e6,
+          "2025-12-31": 6_701e6,
+        },
+      },
+      balance_sheet: {
+        "Cash Cash Equivalents And Short Term Investments": {
+          "2024-12-31": 12_185e6,
+          "2025-12-31": 24_747e6,
+        },
+        "Total Debt": { "2024-12-31": 14_175e6, "2025-12-31": 23_318e6 },
+        "Ordinary Shares Number": { "2024-12-31": 13_075.87e6, "2025-12-31": 13_075.87e6 },
+      },
+    };
+
+    const s1Adapter = createMarketDataAdapter({
+      yahoo: createFakeYahoo({
+        quoteInfo: async () => ({
+          symbol: "SPCX",
+          quoteType: "EQUITY",
+          financialCurrency: "USD",
+        }),
+        statement: async (_sym, kind) => s1Statements[kind] ?? null,
+      }),
+      secUserAgent: null,
+    });
+
+    const spcxFin = await s1Adapter.fetchFinancials("SPCX");
+    expect(FinancialSnapshotSchema.safeParse(spcxFin).success).toBe(true);
+    expect(spcxFin.rows).toHaveLength(3);
+    expect(spcxFin.rows[0]?.cash).toBeNull();
+    expect(spcxFin.warning).toBeUndefined();
+    expect(spcxFin.advisories?.some((a) => a.includes("2023-12-31"))).toBe(true);
+
+    // 1-year IPO with complete 4-quarter post-annual TTM -> also advisory, NOT Partial warning
+    const ipoStatements: Partial<Record<StatementKind, StatementTable>> = {
+      income_stmt: {
+        "Total Revenue": { "2025-12-31": 10_000e6 },
+        "Net Income": { "2025-12-31": 500e6 },
+        EBIT: { "2025-12-31": 800e6 },
+      },
+      cashflow: {
+        "Operating Cash Flow": { "2025-12-31": 1_200e6 },
+        "Capital Expenditure": { "2025-12-31": -400e6 },
+        "Depreciation And Amortization": { "2025-12-31": 300e6 },
+      },
+      balance_sheet: {
+        "Cash And Cash Equivalents": { "2025-12-31": 5_000e6 },
+        "Total Debt": { "2025-12-31": 1_000e6 },
+        "Ordinary Shares Number": { "2025-12-31": 500e6 },
+      },
+      quarterly_income_stmt: {
+        "Total Revenue": {
+          "2025-12-31": 3_000e6,
+          "2026-03-31": 3_500e6,
+          "2026-06-30": 4_200e6,
+          "2026-09-30": 5_000e6,
+        },
+        "Net Income": {
+          "2025-12-31": 200e6,
+          "2026-03-31": 300e6,
+          "2026-06-30": 400e6,
+          "2026-09-30": 600e6,
+        },
+        EBIT: {
+          "2025-12-31": 250e6,
+          "2026-03-31": 400e6,
+          "2026-06-30": 550e6,
+          "2026-09-30": 800e6,
+        },
+      },
+      quarterly_cashflow: {
+        "Operating Cash Flow": {
+          "2025-12-31": 400e6,
+          "2026-03-31": 500e6,
+          "2026-06-30": 600e6,
+          "2026-09-30": 800e6,
+        },
+        "Capital Expenditure": {
+          "2025-12-31": -100e6,
+          "2026-03-31": -120e6,
+          "2026-06-30": -150e6,
+          "2026-09-30": -180e6,
+        },
+        "Depreciation And Amortization": {
+          "2025-12-31": 80e6,
+          "2026-03-31": 90e6,
+          "2026-06-30": 100e6,
+          "2026-09-30": 110e6,
+        },
+      },
+      quarterly_balance_sheet: {
+        "Cash And Cash Equivalents": {
+          "2025-12-31": 5_000e6,
+          "2026-03-31": 5_500e6,
+          "2026-06-30": 6_200e6,
+          "2026-09-30": 7_000e6,
+        },
+        "Total Debt": {
+          "2025-12-31": 1_000e6,
+          "2026-03-31": 1_000e6,
+          "2026-06-30": 1_000e6,
+          "2026-09-30": 1_000e6,
+        },
+        "Ordinary Shares Number": {
+          "2025-12-31": 500e6,
+          "2026-03-31": 505e6,
+          "2026-06-30": 510e6,
+          "2026-09-30": 515e6,
+        },
+      },
+    };
+    const ipoAdapter = createMarketDataAdapter({
+      yahoo: createFakeYahoo({
+        quoteInfo: async () => ({
+          symbol: "NEWI",
+          quoteType: "EQUITY",
+          financialCurrency: "USD",
+        }),
+        statement: async (_sym, kind) => ipoStatements[kind] ?? null,
+      }),
+      secUserAgent: null,
+    });
+    const ipoFin = await ipoAdapter.fetchFinancials("NEWI");
+    expect(ipoFin.warning).toBeUndefined();
+    expect(ipoFin.advisories?.some((a) => a.includes("滚动四季（TTM）"))).toBe(true);
+  });
 });

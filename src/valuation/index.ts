@@ -35,7 +35,9 @@ export {
   BOUNDS,
   type FrameworkCategory,
   framework,
+  latestQuarterlyTtm,
   METHOD_NAMES,
+  type QuarterlyTtmSnapshot,
 } from "./format.js";
 export {
   computeForwardMultiple,

@@ -1539,9 +1539,14 @@ export function composeReport(
     ? buildExhibit(d, "verify", "resolved", "缺口补查与交叉核验已闭环事项")
     : [];
   const auditText = buildAuditLines(job, topics, 5, verifyResult).join("\n");
+  const finAdvisories = Array.isArray(fin.advisories)
+    ? fin.advisories.filter((x) => typeof x === "string" && x.trim())
+    : [];
+  const finAdvisoryLine =
+    finAdvisories.length > 0 ? `【历年财报提示】${finAdvisories.join("；")}` : "";
   add(
     "附录：估值口径与研究审计",
-    [v.notes, auditText].filter(Boolean).join("\n"),
+    [v.notes, finAdvisoryLine, auditText].filter(Boolean).join("\n"),
     [...verifyTables, ...workings],
     null,
     undefined,

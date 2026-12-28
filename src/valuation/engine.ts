@@ -31,7 +31,6 @@ import {
 } from "./cycle.js";
 import { runDcf, solveForImpliedGrowth, ttmBase } from "./dcf.js";
 import {
-  classifyMethod,
   consecutiveQuarters,
   daysBetween,
   dcfIssue,
@@ -39,7 +38,9 @@ import {
   eligibleQuarters,
   extractStatements,
   fmt,
+  framework,
   type IsoDate,
+  latestQuarterlyTtm,
   type NormalizedFinancialRow,
   parseIsoDate,
   pct,
@@ -333,6 +334,7 @@ function buildForwardCrossCheckTable(
 function appendAccountingAndCapitalNotes(
   statements: readonly Record<string, unknown>[],
   quarters: readonly FinancialRow[],
+  ttm: FinancialRow | null,
   currency: string,
   notes: string[],
 ): void {
@@ -358,17 +360,30 @@ function appendAccountingAndCapitalNotes(
   }
 
   // 2. Capital return reference (ROE / DuPont 3-factor / pre-tax ROIC / working capital days)
-  if (latestA) {
-    const op = toNumber(latestA.operating_income);
-    const ni = toNumber(latestA.net_income);
-    const rev = toNumber(latestA.revenue);
-    const eq = toNumber(latestA.common_equity);
-    const assets = toNumber(latestA.total_assets);
-    const debt = toNumber(latestA.debt);
-    const cash = toNumber(latestA.cash);
+  // Prefer complete post-annual TTM flows paired with latest quarterly balance sheet over stale annuals.
+  const ttmObj = ttm ? (ttm as Record<string, unknown>) : null;
+  const hasTtmCapital =
+    ttmObj !== null &&
+    (toNumber(ttmObj.operating_income) !== null || toNumber(ttmObj.ebit) !== null) &&
+    toNumber(ttmObj.net_income) !== null &&
+    (toNumber(ttmObj.common_equity) ?? 0) > 0;
+  const capSource = hasTtmCapital ? ttmObj : latestA;
+  const capLabel = hasTtmCapital
+    ? `滚动四季（截至 ${String(ttmObj!.year ?? "")} TTM）`
+    : `最新财年（${String(latestA?.year ?? "")}）`;
+
+  if (capSource) {
+    const op =
+      toNumber(capSource.operating_income) ?? (hasTtmCapital ? toNumber(capSource.ebit) : null);
+    const ni = toNumber(capSource.net_income);
+    const rev = toNumber(capSource.revenue);
+    const eq = toNumber(capSource.common_equity);
+    const assets = toNumber(capSource.total_assets);
+    const debt = toNumber(capSource.debt);
+    const cash = toNumber(capSource.cash);
     if (op !== null && ni !== null && eq !== null && eq > 0) {
       const roe = ni / eq;
-      const parts = [`最新财年（${latestA.year}）期末 ROE ${pct(roe)}`];
+      const parts = [`${capLabel}期末 ROE ${pct(roe)}`];
       if (assets !== null && assets > 0 && rev !== null && rev > 0) {
         const netMargin = ni / rev;
         const assetTurnover = rev / assets;
@@ -387,11 +402,23 @@ function appendAccountingAndCapitalNotes(
         `资本回报参考：${parts.join("，")}（基于期末资产负债表静态口径，须结合增量资本回报与资本成本对照）。`,
       );
     }
+  }
 
-    const rec = toNumber(latestA.receivables);
-    const inv = toNumber(latestA.inventory);
-    const pay = toNumber(latestA.payables);
-    const gp = toNumber(latestA.gross_profit);
+  const hasTtmWc =
+    ttmObj !== null &&
+    (toNumber(ttmObj.revenue) ?? 0) > 0 &&
+    (toNumber(ttmObj.receivables) !== null || toNumber(ttmObj.payables) !== null);
+  const wcSource = hasTtmWc ? ttmObj : latestA;
+  const wcLabel = hasTtmWc
+    ? `滚动四季（截至 ${String(ttmObj!.year ?? "")} TTM）`
+    : `最新财年（${String(latestA?.year ?? "")}）`;
+
+  if (wcSource) {
+    const rev = toNumber(wcSource.revenue);
+    const rec = toNumber(wcSource.receivables);
+    const inv = toNumber(wcSource.inventory);
+    const pay = toNumber(wcSource.payables);
+    const gp = toNumber(wcSource.gross_profit);
     const cogs = rev !== null && gp !== null && rev > gp ? rev - gp : null;
     const wcParts: string[] = [];
     if (rec !== null && rec >= 0 && rev !== null && rev > 0) {
@@ -405,7 +432,7 @@ function appendAccountingAndCapitalNotes(
     }
     if (wcParts.length > 0 && (rec !== null || pay !== null)) {
       notes.push(
-        `营运资本基准：最新财年（${latestA.year}）期末静态周转：${wcParts.join("，")}（用于校验预测期营运资本联动假设）。`,
+        `营运资本基准：${wcLabel}期末静态周转：${wcParts.join("，")}（用于校验预测期营运资本联动假设）。`,
       );
     }
   }
@@ -492,6 +519,9 @@ export function calculate(
   let asOf = row.year;
   const metrics: ValuationMetrics = {};
 
+  const qSnapshot = latestQuarterlyTtm(financials, quote);
+  const ttmSnapshot = qSnapshot.ttm;
+
   if (!reportedCurrency || !end) {
     metrics.framework = "incomplete";
     warnings.push("财报币种或期末日期不明，不能可靠估值。");
@@ -507,13 +537,37 @@ export function calculate(
       warnings.push("行情缺失、日期无效或币种不一致，未比较现价或反推增长。");
     } else {
       summary.push(`${quote.iso} 收盘价 ${fmt(price)} ${currency}。`);
-      if (daysBetween(quote, end) > 550) {
+      const latestFilingDate = parseIsoDate(qSnapshot.latestQuarter?.year) ?? end;
+      if (daysBetween(quote, latestFilingDate) > 550) {
         warnings.push("最新财报期末距行情日超过 550 天，估值基数可能过时。");
       }
       const trailing = buildTrailingPeTable(quarters, quote, price, currency);
       if (trailing) tables.push(trailing);
 
-      if (row.shares !== null && row.shares > 0) {
+      const ttmShares = ttmSnapshot ? toNumber(ttmSnapshot.shares) : null;
+      const ttmRev = ttmSnapshot ? toNumber(ttmSnapshot.revenue) : null;
+      const ttmNi = ttmSnapshot ? toNumber(ttmSnapshot.net_income) : null;
+      if (
+        ttmSnapshot &&
+        ttmShares !== null &&
+        ttmShares > 0 &&
+        ttmRev !== null &&
+        (row.net_income === null || ttmNi !== null)
+      ) {
+        const cap = price * ttmShares;
+        tables.push({
+          slot: "current_multiples",
+          title: `现价倍数（滚动四季 TTM，截至 ${ttmSnapshot.year}）`,
+          rows: [
+            ["行情日", `股价（${currency}）`, `估算市值（百万 ${currency}）`, "市盈率", "市销率"],
+            [quote.iso, fmt(price), fmt(cap), fmt(ratio(cap, ttmNi)), fmt(ratio(cap, ttmRev))],
+          ],
+          note: `按截至 ${ttmSnapshot.year} 的滚动四季（TTM）净利润与收入、期末普通股 ${fmt(ttmShares)} 百万股计算（对照最近年报 ${row.year} 收入 ${fmt(row.revenue)} 百万 ${currency}）。`,
+        });
+        notes.push(
+          `【市值口径】估算市值=行情日股价×最新季报期末普通股股数（${ttmSnapshot.year}）；市盈率与市销率优先按滚动四季（TTM）净利和收入计算。`,
+        );
+      } else if (row.shares !== null && row.shares > 0) {
         const cap = price * row.shares;
         const eligibleQ = eligibleQuarters(quarters, quote);
         const newestQWithShares = [...eligibleQ]
@@ -546,10 +600,16 @@ export function calculate(
       }
     }
 
-    appendAccountingAndCapitalNotes(statements, eligibleQuarters(quarters, quote), currency, notes);
+    appendAccountingAndCapitalNotes(
+      statements,
+      eligibleQuarters(quarters, quote),
+      ttmSnapshot,
+      currency,
+      notes,
+    );
 
     const rawLatest = statements[statements.length - 1]!;
-    const method = classifyMethod(profile, rawLatest);
+    const method = framework(profile, financials, quote);
     metrics.framework = method;
 
     if (
@@ -559,13 +619,19 @@ export function calculate(
       warnings.push("该行业的融资或折旧口径不宜套用一般企业 FCFF，未做 DCF。");
     } else if (method === "financial") {
       notes.push("【行业口径】金融业务的融资口径不宜套用一般企业 FCFF，未做 DCF。");
-      const equity = toNumber(rawLatest.common_equity);
-      const book = ratio(equity, row.shares);
+      const eqQ = qSnapshot.latestEquityQuarter;
+      const equity = eqQ ? toNumber(eqQ.common_equity) : toNumber(rawLatest.common_equity);
+      const pbShares = eqQ ? toNumber(eqQ.shares) : row.shares;
+      const pbAsOf = eqQ ? eqQ.year : row.year;
+      const book = ratio(equity, pbShares);
       if (book === null || book <= 0) {
         warnings.push("普通股权益或股数缺失或非正，未计算市净率。");
       } else {
+        if (eqQ) asOf = pbAsOf;
         metrics.book_per_share = book;
-        let pbLine = `期末每股普通股净资产 ${fmt(book)} ${currency}。`;
+        let pbLine = eqQ
+          ? `最新季报（${pbAsOf}）每股普通股净资产 ${fmt(book)} ${currency}。`
+          : `期末每股普通股净资产 ${fmt(book)} ${currency}。`;
         if (price !== null && price > 0) {
           const pb = price / book;
           metrics.pb_ratio = pb;
@@ -573,25 +639,70 @@ export function calculate(
         }
         summary.push(pbLine);
         notes.push(
-          `【净资产口径】期末普通股权益 ${fmt(equity)} 百万 ${currency}÷同期普通股股数=每股普通股净资产，不含期后资本变动。`,
+          `【净资产口径】${eqQ ? `最新季报（${pbAsOf}）` : "期末"}普通股权益 ${fmt(equity)} 百万 ${currency}÷同期普通股股数=每股普通股净资产，不含期后资本变动。`,
         );
       }
     } else if (method === "turnaround") {
-      notes.push("【行业口径】基年 EBIT 非正，固定利润率无法模拟扭亏，未做 DCF。");
-      const burn = diff(row.capex, row.ocf);
-      if (burn === null || row.cash === null || row.cash < 0) {
+      const ttmEbit = ttmSnapshot ? toNumber(ttmSnapshot.ebit) : null;
+      notes.push(
+        ttmSnapshot && ttmEbit !== null && ttmEbit <= 0
+          ? `【行业口径】滚动四季（截至 ${ttmSnapshot.year} TTM）EBIT 非正，固定利润率无法模拟扭亏，未做 DCF。`
+          : "【行业口径】基年 EBIT 非正，固定利润率无法模拟扭亏，未做 DCF。",
+      );
+      const latestQ = qSnapshot.latestQuarter;
+      const latestQOp = latestQ ? toNumber(latestQ.operating_income) : null;
+      const latestQEbit = latestQ ? toNumber(latestQ.ebit) : null;
+      if (
+        latestQ &&
+        ((latestQOp !== null && latestQOp > 0) || (latestQEbit !== null && latestQEbit > 0))
+      ) {
+        notes.push(
+          `【盈利拐点提示】最新单季（${latestQ.year}）已实现经营盈利（${
+            latestQOp !== null ? `GAAP 营业利润 ${fmt(latestQOp)}` : `EBIT ${fmt(latestQEbit)}`
+          } 百万 ${currency}），滚动口径受前期亏损拖累仍为负，分析与估值须重点锚定最新单季趋势与远期预期。`,
+        );
+      }
+
+      const ttmBurn = ttmSnapshot
+        ? diff(toNumber(ttmSnapshot.capex), toNumber(ttmSnapshot.ocf))
+        : null;
+      const useTtmBurn = ttmBurn !== null;
+      const burn = useTtmBurn ? ttmBurn : diff(row.capex, row.ocf);
+      const cashQ = qSnapshot.latestCashQuarter;
+      const cashVal = cashQ ? toNumber(cashQ.cash) : row.cash;
+      const cashDate = cashQ ? cashQ.year : row.year;
+      if (useTtmBurn && ttmSnapshot!.year > asOf) asOf = ttmSnapshot!.year;
+      if (cashQ && cashDate > asOf) asOf = cashDate;
+
+      if (burn === null || cashVal === null || cashVal < 0) {
         warnings.push("经营现金流、资本开支或现金数据不足，未估算现金覆盖期。");
       } else if (burn <= 0) {
-        summary.push("基年自由现金流非负，无法据此推算现金耗尽时间。");
-      } else {
-        const months = (row.cash * 12) / burn;
-        metrics.cash_runway_months = months;
         summary.push(
-          `基年现金净消耗 ${fmt(burn)} 百万 ${currency}，期末现金按此速度可覆盖 ${fmt(months)} 个月。`,
+          useTtmBurn
+            ? `滚动四季（截至 ${ttmSnapshot!.year} TTM）自由现金流非负，无法据此推算现金耗尽时间。`
+            : "基年自由现金流非负，无法据此推算现金耗尽时间。",
         );
-        notes.push(
-          "【现金消耗口径】现金净消耗=年度资本开支−经营现金流。静态覆盖月数不考虑后续融资、到期还债和支出变化，不代表实际资金耗尽日期。",
-        );
+      } else {
+        const months = (cashVal * 12) / burn;
+        metrics.cash_runway_months = months;
+        if (useTtmBurn || cashQ) {
+          const burnLabel = useTtmBurn
+            ? `滚动四季（截至 ${ttmSnapshot!.year} TTM）`
+            : `最近年报（${row.year}）`;
+          summary.push(
+            `${burnLabel}现金净消耗 ${fmt(burn)} 百万 ${currency}，截至 ${cashDate} 期末现金（${fmt(cashVal)} 百万 ${currency}）按此速度可覆盖 ${fmt(months)} 个月。`,
+          );
+          notes.push(
+            `【现金消耗口径】优先采用滚动四季（TTM）资本开支−经营现金流与最新季报期末现金（${cashDate}）测算静态覆盖月数；不考虑后续融资、到期还债和支出变化，不代表实际资金耗尽日期。`,
+          );
+        } else {
+          summary.push(
+            `基年现金净消耗 ${fmt(burn)} 百万 ${currency}，期末现金按此速度可覆盖 ${fmt(months)} 个月。`,
+          );
+          notes.push(
+            "【现金消耗口径】现金净消耗=年度资本开支−经营现金流。静态覆盖月数不考虑后续融资、到期还债和支出变化，不代表实际资金耗尽日期。",
+          );
+        }
       }
     }
 

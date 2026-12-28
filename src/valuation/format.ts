@@ -258,7 +258,145 @@ export function extractStatements(
 const PROPERTY_TOKENS = ["reit", "信托"] as const;
 const FINANCIAL_TOKENS = ["bank", "insurance", "credit services", "银行", "保险", "证券"] as const;
 
-/** Classify a company into its valuation framework based on industry and latest annual EBIT/fields. */
+export interface QuarterlyTtmSnapshot {
+  /** Newest eligible quarter strictly newer than the latest annual report (if any). */
+  latestQuarter: FinancialRow | null;
+  /** Newest complete 4-quarter TTM aggregate ending strictly after the latest annual report. */
+  ttm: FinancialRow | null;
+  /** Newest eligible post-annual quarter with valid cash balance (>= 0). */
+  latestCashQuarter: FinancialRow | null;
+  /** Newest eligible post-annual quarter with valid common_equity and positive shares. */
+  latestEquityQuarter: FinancialRow | null;
+}
+
+const TTM_FLOW_FIELDS = [
+  "revenue",
+  "gross_profit",
+  "operating_income",
+  "ebit",
+  "net_income",
+  "da",
+  "capex",
+  "ocf",
+  "delta_nwc",
+] as const;
+
+const TTM_BS_FIELDS = [
+  "cash",
+  "debt",
+  "shares",
+  "common_equity",
+  "minority_interest",
+  "total_assets",
+  "receivables",
+  "inventory",
+  "payables",
+] as const;
+
+/**
+ * Extract the latest post-annual quarterly snapshot and newest complete 4-quarter TTM aggregate.
+ *
+ * Each flow metric is summed independently across the 4 consecutive quarters when all 4 quarters
+ * carry finite values for that metric, paired with closing-quarter balance-sheet items.
+ */
+export function latestQuarterlyTtm(
+  financials: Partial<FinancialSnapshot> | Record<string, unknown> | null | undefined,
+  quote?: IsoDate | string | null,
+): QuarterlyTtmSnapshot {
+  const empty: QuarterlyTtmSnapshot = {
+    latestQuarter: null,
+    ttm: null,
+    latestCashQuarter: null,
+    latestEquityQuarter: null,
+  };
+  if (!financials || typeof financials !== "object") return empty;
+  const [, rows] = extractStatements(financials);
+  const annualYear =
+    rows.length > 0 && typeof rows[rows.length - 1]?.year === "string"
+      ? (rows[rows.length - 1]!.year as string)
+      : null;
+  if (!annualYear) return empty;
+
+  const rawQuarters = Array.isArray((financials as Record<string, unknown>).quarters)
+    ? ((financials as Record<string, unknown>).quarters as FinancialRow[])
+    : [];
+  const quoteDate = parseIsoDate(quote);
+  const eligible = eligibleQuarters(rawQuarters, quoteDate).sort((a, b) =>
+    a.year < b.year ? -1 : a.year > b.year ? 1 : 0,
+  );
+  const postAnnual = eligible.filter((q) => q.year > annualYear);
+  if (postAnnual.length === 0) return empty;
+
+  const latestQuarter = postAnnual[postAnnual.length - 1]!;
+  let latestCashQuarter: FinancialRow | null = null;
+  let latestEquityQuarter: FinancialRow | null = null;
+  for (let i = postAnnual.length - 1; i >= 0; i--) {
+    const q = postAnnual[i]!;
+    if (!latestCashQuarter) {
+      const cash = toNumber(q.cash);
+      if (cash !== null && cash >= 0) {
+        latestCashQuarter = q;
+      }
+    }
+    if (!latestEquityQuarter) {
+      const eq = toNumber(q.common_equity);
+      const shares = toNumber(q.shares);
+      if (eq !== null && shares !== null && shares > 0) {
+        latestEquityQuarter = q;
+      }
+    }
+    if (latestCashQuarter && latestEquityQuarter) break;
+  }
+
+  let ttm: FinancialRow | null = null;
+  for (let endIdx = eligible.length; endIdx >= 4; endIdx--) {
+    const win = eligible.slice(endIdx - 4, endIdx);
+    const closing = win[3]!;
+    if (closing.year <= annualYear) break;
+    if (!consecutiveQuarters(win, quoteDate)) continue;
+
+    const closingShares = toNumber(closing.shares);
+    if (closingShares === null || closingShares <= 0) continue;
+
+    const summed: Record<string, unknown> = { year: closing.year, is_ttm: true };
+    let hasCoreFlow = false;
+    for (const field of TTM_FLOW_FIELDS) {
+      let sum = 0;
+      let complete = true;
+      for (const q of win) {
+        const val = toNumber(q[field]);
+        if (val === null) {
+          complete = false;
+          break;
+        }
+        sum += val;
+      }
+      if (complete) {
+        const checked = toNumber(sum);
+        if (checked !== null) {
+          summed[field] = checked;
+          if (field === "revenue" || field === "net_income" || field === "ebit") {
+            hasCoreFlow = true;
+          }
+        }
+      }
+    }
+    if (!hasCoreFlow) continue;
+
+    for (const bsField of TTM_BS_FIELDS) {
+      const val = toNumber(closing[bsField]);
+      if (val !== null) {
+        summed[bsField] = val;
+      }
+    }
+    ttm = summed as FinancialRow;
+    break;
+  }
+
+  return { latestQuarter, ttm, latestCashQuarter, latestEquityQuarter };
+}
+
+/** Classify a company into its valuation framework based on industry and EBIT/fields. */
 export function classifyMethod(
   profile: Partial<ProfileSnapshot> | Record<string, unknown> | null | undefined,
   row: Record<string, unknown>,
@@ -284,14 +422,38 @@ export function classifyMethod(
   return dcfIssue(row) ? "incomplete" : "dcf";
 }
 
-/** Determine the valuation framework category for a company profile and financial snapshot. */
+/**
+ * Determine the valuation framework category for a company profile and financial snapshot.
+ *
+ * Prioritizes a complete post-annual 4-quarter TTM aggregate when available so companies
+ * that have recently turned profitable (or deteriorated) are not locked into stale annual status.
+ */
 export function framework(
   profile: Partial<ProfileSnapshot> | Record<string, unknown>,
   financials: Partial<FinancialSnapshot> | Record<string, unknown>,
+  quote?: IsoDate | string | null,
 ): FrameworkCategory {
   const [currency, rows] = extractStatements(financials);
   if (!currency || rows.length === 0 || !parseIsoDate(rows[rows.length - 1]!.year)) {
     return "incomplete";
   }
-  return classifyMethod(profile, rows[rows.length - 1]!);
+  const annualCat = classifyMethod(profile, rows[rows.length - 1]!);
+  if (annualCat === "property" || annualCat === "financial") {
+    return annualCat;
+  }
+  const { ttm } = latestQuarterlyTtm(financials, quote);
+  if (ttm && dcfIssue(ttm as Record<string, unknown>) === null) {
+    const ttmEbit = toNumber(ttm.ebit);
+    const ttmDa = toNumber(ttm.da);
+    if (ttmEbit !== null && ttmEbit > 0) {
+      return "dcf";
+    }
+    if (ttmEbit !== null && ttmEbit <= 0) {
+      const ttmEbitda = ttmDa !== null ? ttmEbit + ttmDa : null;
+      if (annualCat !== "dcf" || ttmEbitda === null || ttmEbitda <= 0) {
+        return "turnaround";
+      }
+    }
+  }
+  return annualCat;
 }
