@@ -143,6 +143,32 @@ export interface VerificationTarget {
 const UPSTREAM_GAP_ORDER = ["quality", "business", "product", "industry"] as const;
 
 /**
+ * Public-filing / market-data verification cues that SHOULD still be verified even if a query
+ * also mentions product/customer context (e.g. SEC 10-K/10-Q/Form 4, earnings calls, valuation multiples).
+ */
+const PUBLIC_FILING_OR_MARKET_CUE_RE =
+  /(?:10-[KQ]|Form\s*4|Section\s*16|8-K|13F|SEC|EDGAR|电话会|业绩公告|年报|季报|附注|到期|采购承诺|租赁|担保|分位|历史估值|远期\s*PE|forward\s*PE|EV\s*\/\s*Sales|一致预期|共识|consensus|percentile)/i;
+
+/**
+ * Structurally non-public or non-existent data queries that waste `verify` search cycles
+ * after upstream branches already searched at depth 0–1 (e.g. standardized multi-vendor full-rack
+ * TCO / failure-recovery benchmarks, unannounced next-gen final process specs, confidential private terms).
+ */
+const UNVERIFIABLE_GAP_RE =
+  /(?:相同模型.{0,24}(?:TCO|功耗|能耗)|统一(?:精度|条件|功耗|集群).{0,20}(?:TCO|能耗|实测)|含故障停机的完整\s*TCO|每百万\s*token\s*(?:TCO|能耗)|同功耗独立性能测试|正式制程.{0,12}量产窗口|未公开.{0,10}(?:取消赔偿|私有条款|客户身份))/i;
+
+/**
+ * Identify gaps that ask for structurally non-public / non-existent benchmarks or unreleased specs
+ * without referencing an actual public filing or market-data source.
+ */
+export function isUnverifiablePrivateGap(text: string): boolean {
+  const clean = cleanGapText(text);
+  if (!clean) return true;
+  if (PUBLIC_FILING_OR_MARKET_CUE_RE.test(clean)) return false;
+  return UNVERIFIABLE_GAP_RE.test(clean);
+}
+
+/**
  * Deterministically collect high-impact, currently verifiable public-disclosure gaps
  * and unresolved peer data-quality anomalies for the `verify` gap-closure node.
  *
@@ -163,7 +189,7 @@ export function collectVerificationTargets(
     const rawItems = [...deferred, ...(step.unresolved ?? [])];
     for (const raw of rawItems) {
       const clean = cleanGapText(raw);
-      if (!clean || isFutureTrackingItem(clean)) continue;
+      if (!clean || isFutureTrackingItem(clean) || isUnverifiablePrivateGap(clean)) continue;
       candidates.push({ sourceStep: stepKey, kind: "gap", question: clean });
     }
   }

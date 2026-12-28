@@ -858,7 +858,10 @@ describe("Forward multiple valuation (forward_pe & forward_ev_sales) and DCF nor
     expect(cross!.rows.some((r) => r[0].includes("PEG"))).toBe(true);
 
     const scenarios = out.tables.find((t) => t.slot === "forward_scenarios");
-    expect(scenarios?.note).toContain("买价上限");
+    expect(scenarios?.note).toContain("乐观情景空间");
+    expect(scenarios?.note).toContain("悲观情景空间");
+    expect(scenarios?.note).toContain("上行/下行赔率");
+    expect(scenarios?.note).not.toContain("买价上限");
 
     expect(out.warning).toBeUndefined();
     expect(out.advisories?.some((a) => a.includes("同业有效样本仅 2 家"))).toBe(true);

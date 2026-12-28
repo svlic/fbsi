@@ -21,9 +21,11 @@ export {
   gapSimilarity,
   gapTokens,
   isFutureTrackingItem,
+  isUnverifiablePrivateGap,
   type VerificationTarget,
 } from "./gaps.js";
 export {
+  annotateFirstAcronyms,
   buildAuditLines,
   type ComposeReportOptions,
   composeReport,

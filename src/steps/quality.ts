@@ -37,7 +37,7 @@ export const QUALITY_FIELDS: Readonly<Record<string, FieldSpec>> = {
     kind: "prose",
     name: "quality",
     description:
-      "逐项核对最新10-Q/10-K的GAAP与非GAAP调节项（股权激励SBC、并购摊销、客户权证冲减及潜在摊薄、分部与集团未分摊费用）及数据商EBIT与GAAP营业利润差异；并列单季与累计/TTM持续经营口径的FCF、扣SBC后所有者自由现金流（Owner FCF = OCF − CapEx − SBC）及利润转化率；按DSO/DIO/DPO分解营运资本变动，并列出采购承诺、未起租租赁与担保的逐年到期额与基准/悲观OCF覆盖测试；结合总资产完成ROE杜邦三因子、ROIC/增量ROIC检验，并确立唯一基准稀释股本桥供全文统一引用",
+      "逐项核对最新10-Q/10-K的GAAP与非GAAP核心调节项（股权激励SBC、并购摊销、客户权证冲减、分部与集团未分摊费用）；仅当数据商EBIT与GAAP营业利润存在可查明原因的重大偏差时简述原因（勿写“数据商未提供调节桥”等无效说明）；并列单季与累计/TTM持续经营自由现金流（FCF）、扣SBC后所有者自由现金流（Owner FCF = OCF − CapEx − SBC）及利润转化率；按DSO/DIO/DPO分解营运资本变动，列示采购承诺、租赁与担保到期覆盖能力；完成ROE杜邦与ROIC/增量ROIC检验——若短期应付或现金波动扭曲增量ROIC，须进一步剔除短期营运资本扰动或估算稳态项目资本回报区间以给出建设性结论，并确立唯一基准稀释股本桥",
     maxChars: 900,
   },
   reconciliation: {
@@ -180,7 +180,7 @@ export const qualityStep: StepSlice = {
     }
     if ("findings" in fields) {
       out +=
-        "findings 对 topic_sources 的每个标题原样填一行，没有分配则返回 []。证据列必须引用该标题对应的网页编号。用同口径数据检验问题，解释影响的方向与机制。证据不足时写明已查到什么、还缺什么、暂不能得出的结论。其余正文不重复专题。";
+        "findings 对 topic_sources 的每个标题原样填一行，没有分配则返回 []。证据列必须引用该标题对应的网页编号。四个内容列将按顺序连贯渲染为专题小节正文：须保持逻辑衔接，第5列写成面向读者的清晰收束结论与财务影响，勿写成生硬的内部建模指令。其余正文不重复专题。";
     }
     if ("cycles" in fields) {
       if (method === "cycle") {

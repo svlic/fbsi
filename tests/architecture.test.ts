@@ -14,11 +14,13 @@
 import { describe, expect, it } from "vitest";
 import {
   analyzeStep,
+  annotateFirstAcronyms,
   buildAuditLines,
   collectVerificationTargets,
   createInitialSteps,
   dedupeSemanticGaps,
   isFutureTrackingItem,
+  isUnverifiablePrivateGap,
   runWorkflow,
   type WorkflowPorts,
 } from "../src/engine/index.js";
@@ -26,7 +28,15 @@ import type { ClockPort, LlmPort, LlmRequest, MarketDataPort } from "../src/port
 import { stripProvenanceStampTags } from "../src/shared/citations.js";
 import { DEFAULT_SEARCH_BUDGETS } from "../src/shared/constants.js";
 import type { FinancialRow, JobRecord, ReportDoc, Settings } from "../src/shared/contracts.js";
-import { buildInstructions, SCOPES, type StepKey, validateStepOutput } from "../src/steps/index.js";
+import {
+  buildInstructions,
+  DEFAULT_PROMPTS,
+  formatRules,
+  METHODS,
+  SCOPES,
+  type StepKey,
+  validateStepOutput,
+} from "../src/steps/index.js";
 
 function createTestClock(iso = "2026-12-27T21:34:42+08:00"): ClockPort {
   let mono = 100;
@@ -654,8 +664,100 @@ describe("Architectural upgrades — advisories, 14-node DAG (product + verify),
       null,
     );
     const productFollowUp = productPrompt.split("追问收敛规则：")[1] ?? "";
-    expect(productFollowUp).toContain("下一代规格");
+    expect(productFollowUp).toContain("官方发布规格");
     expect(productFollowUp).not.toContain("Form 4");
     expect(productFollowUp).not.toContain("采购承诺");
+  });
+
+  it("annotates first-mention financial acronyms without double-expanding or adding stray CJK spaces", () => {
+    const sections: ReportDoc["sections"] = [
+      {
+        kind: "summary",
+        title: "执行摘要与仓位策略",
+        text: "FY28 自主EPS较共识低4.2%，半年FCF承压，增量ROIC跌破10%，摊薄 EPS 为1.58美元。随后再次提到EPS、FCF与ROIC不再重复展开。",
+        tables: [],
+      },
+      {
+        kind: "content",
+        title: "盈利质量",
+        text: "扣SBC后Owner FCF回暖，且已有自由现金流（FCF）说明及每股收益（EPS）对照；按WACC 10%测算，单位TCO下降。",
+        tables: [],
+      },
+      {
+        kind: "sources",
+        title: "数据来源",
+        text: "[1] https://example.com/EPS-FCF-ROIC",
+        tables: [],
+      },
+    ];
+
+    annotateFirstAcronyms(sections);
+
+    expect(sections[0]!.text).toContain("自主每股收益（EPS）");
+    expect(sections[0]!.text).toContain("半年自由现金流（FCF）");
+    expect(sections[0]!.text).toContain("增量投入资本回报率（ROIC）");
+    // Second occurrence of EPS in same section stays bare
+    expect(sections[0]!.text).toContain("摊薄 EPS 为1.58美元");
+    expect(sections[0]!.text).toContain("不再重复展开");
+    // Second section expands newly encountered SBC, Owner FCF, WACC, TCO without double-expanding FCF/EPS
+    expect(sections[1]!.text).toContain("扣股权激励（SBC）后所有者自由现金流（Owner FCF）");
+    expect(sections[1]!.text).toContain("已有自由现金流（FCF）说明");
+    expect(sections[1]!.text).not.toContain("自由现金流（自由现金流");
+    expect(sections[1]!.text).toContain("按加权平均资本成本（WACC）");
+    expect(sections[1]!.text).toContain("单位总拥有成本（TCO）");
+    // Sources URL untouched
+    expect(sections[2]!.text).toBe("[1] https://example.com/EPS-FCF-ROIC");
+  });
+
+  it("filters out structurally unverifiable multi-vendor TCO & unreleased-spec gaps while keeping public filing gaps for verify", () => {
+    // Real AMD trace unverifiable gaps -> must be filtered out of `verify`
+    const amdBenchGap =
+      "检索MI455X/Helios与NVIDIA Rubin、Google TPU及AWS Trainium同代平台在相同模型、精度、上下文长度和延迟约束下的第三方训练及推理吞吐、整机实测功耗与每百万token TCO，核实ROCm迁移成本及规模化部署效率。";
+    const amdUnreleasedGap =
+      "检索 AMD Zen 6 客户端 Medusa Point、Olympic Ridge 官方技术资料及 OEM 导入信息，核实正式制程、核心配置、量产窗口及与 Panther Lake 同功耗独立性能测试。";
+    // Real ORCL trace gaps: 10-Q/earnings-call IS verifiable; standardized multi-vendor full-rack TCO is NOT
+    const orclFilingGap =
+      "核查最新10-Q及12月业绩电话会中监管移除合同的客户身份、金额、替代签约与退款安排，以及OpenAI、Microsoft等核心客户已公开的最低采购承诺。";
+    const orclTcoGap =
+      "检索OCI、CoreWeave、Azure及Google Cloud同代GB300集群在相同模型、精度、GPU数量和延迟约束下的独立实测吞吐、每百万Token能耗及含故障停机的完整TCO。";
+
+    expect(isUnverifiablePrivateGap(amdBenchGap)).toBe(true);
+    expect(isUnverifiablePrivateGap(amdUnreleasedGap)).toBe(true);
+    expect(isUnverifiablePrivateGap(orclTcoGap)).toBe(true);
+    expect(isUnverifiablePrivateGap(orclFilingGap)).toBe(false);
+
+    const steps = createInitialSteps();
+    steps.product!.unresolved = [amdBenchGap, amdUnreleasedGap];
+    steps.business!.unresolved = [orclFilingGap];
+    const targets = collectVerificationTargets({ steps }, {});
+    expect(targets).toHaveLength(1);
+    expect(targets[0]!.question).toContain("10-Q");
+  });
+
+  it("eliminates verify row-limit prompt drift, enforces Markdown notes in search mode, and upgrades modern table schemas", () => {
+    const verifyFormatPrompt = formatRules("verify", SCOPES.verify, null);
+    expect(verifyFormatPrompt).toContain("resolved(0至6行)");
+    expect(verifyFormatPrompt).toContain("remaining_gaps(0至6行)");
+    expect(verifyFormatPrompt).not.toContain("最多8行");
+
+    const verifySearchPrompt = buildInstructions(
+      "verify",
+      { role: "核验分析师" },
+      { fields: null, brief: false },
+      null,
+    );
+    expect(verifySearchPrompt).toContain("严禁返回 JSON 对象");
+    expect(verifySearchPrompt).not.toContain("最终职责：{");
+
+    // Upgraded modern exhibit headers and fixed product.roadmap reference
+    expect(SCOPES.business.segments).toContain("盈利驱动与当前判断");
+    expect(SCOPES.business.segments).not.toContain("跟踪指标");
+    expect(SCOPES.business.customers).toContain("履约与盈利关键风险");
+    expect(SCOPES.product.comparison).toContain("竞争格局与份额/定价影响");
+    expect(SCOPES.industry.capacity).toContain("供需格局与量价方向判断");
+    expect(METHODS.forward_pe).toContain("product.roadmap");
+    expect(METHODS.forward_pe).not.toContain("industry.roadmap");
+    expect(DEFAULT_PROMPTS["step.review.strategy"]).not.toContain("要求回报买价上限");
+    expect(DEFAULT_PROMPTS["step.review.strategy"]).toContain("严禁重复“以组合净资产为分母”");
   });
 });

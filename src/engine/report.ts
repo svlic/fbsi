@@ -326,11 +326,12 @@ function buildExhibit(
   step: StepKey,
   field: string,
   title: string,
+  headersOverride?: readonly string[],
 ): TableBlock[] {
   const stepData = d[step] as Record<string, unknown> | undefined;
   const rows = stepData?.[field];
   if (!Array.isArray(rows) || rows.length === 0) return [];
-  const rawSpec = SCOPES[step]?.[field] ?? SCOPES.product?.[field];
+  const rawSpec = headersOverride ?? SCOPES[step]?.[field] ?? SCOPES.product?.[field];
   let headers = Array.isArray(rawSpec) ? [...rawSpec] : [];
   const firstRow = rows[0] as unknown[];
   const width = Array.isArray(firstRow) ? firstRow.length : 0;
@@ -856,6 +857,184 @@ function renumberCitations(
   return citations;
 }
 
+interface AcronymSpec {
+  readonly key: string;
+  readonly pattern: RegExp;
+  readonly label: string;
+  readonly alreadyDefinedRe: RegExp;
+}
+
+const ACRONYM_GLOSSARY: readonly AcronymSpec[] = [
+  {
+    key: "Owner FCF",
+    pattern: /(?<![A-Za-z0-9_/.-])Owner FCF(?![A-Za-z0-9_/.-])/,
+    label: "所有者自由现金流",
+    alreadyDefinedRe: /(?:所有者自由现金流|扣\s*SBC\s*后?自由现金流)\s*[（(]?\s*$/,
+  },
+  {
+    key: "FCFF",
+    pattern: /(?<![A-Za-z0-9_/.-])FCFF(?![A-Za-z0-9_/.-])/,
+    label: "企业自由现金流",
+    alreadyDefinedRe: /(?:企业自由现金流|自由现金流)\s*[（(]?\s*$/,
+  },
+  {
+    key: "EPS",
+    pattern: /(?<![A-Za-z0-9_/.-])EPS(?![A-Za-z0-9_/.-])/,
+    label: "每股收益",
+    alreadyDefinedRe: /(?:每股收益|每股盈利)\s*[（(]?\s*$/,
+  },
+  {
+    key: "FCF",
+    pattern: /(?<![A-Za-z0-9_/.-])FCF(?![A-Za-z0-9_/.-])/,
+    label: "自由现金流",
+    alreadyDefinedRe: /(?:自由现金流|Owner\s+)\s*[（(]?\s*$/,
+  },
+  {
+    key: "ROIC",
+    pattern: /(?<![A-Za-z0-9_/.-])ROIC(?![A-Za-z0-9_/.-])/,
+    label: "投入资本回报率",
+    alreadyDefinedRe: /(?:投入资本回报率|资本回报率)\s*[（(]?\s*$/,
+  },
+  {
+    key: "ROE",
+    pattern: /(?<![A-Za-z0-9_/.-])ROE(?![A-Za-z0-9_/.-])/,
+    label: "净资产收益率",
+    alreadyDefinedRe: /(?:净资产收益率|股东权益回报率)\s*[（(]?\s*$/,
+  },
+  {
+    key: "OCF",
+    pattern: /(?<![A-Za-z0-9_/.-])OCF(?![A-Za-z0-9_/.-])/,
+    label: "经营现金流",
+    alreadyDefinedRe: /经营性?现金流\s*[（(]?\s*$/,
+  },
+  {
+    key: "CapEx",
+    pattern: /(?<![A-Za-z0-9_/.-])(?:CapEx|CAPEX)(?![A-Za-z0-9_/.-])/,
+    label: "资本开支",
+    alreadyDefinedRe: /(?:资本开支|资本支出)\s*[（(]?\s*$/,
+  },
+  {
+    key: "RPO",
+    pattern: /(?<![A-Za-z0-9_/.-])RPO(?![A-Za-z0-9_/.-])/,
+    label: "剩余履约义务",
+    alreadyDefinedRe: /剩余履约义务\s*[（(]?\s*$/,
+  },
+  {
+    key: "SBC",
+    pattern: /(?<![A-Za-z0-9_/.-])SBC(?![A-Za-z0-9_/.-])/,
+    label: "股权激励",
+    alreadyDefinedRe: /(?:股权激励|股份支付)\s*[（(]?\s*$/,
+  },
+  {
+    key: "WACC",
+    pattern: /(?<![A-Za-z0-9_/.-])WACC(?![A-Za-z0-9_/.-])/,
+    label: "加权平均资本成本",
+    alreadyDefinedRe: /(?:加权平均资本成本|资本成本)\s*[（(]?\s*$/,
+  },
+  {
+    key: "TCO",
+    pattern: /(?<![A-Za-z0-9_/.-])TCO(?![A-Za-z0-9_/.-])/,
+    label: "总拥有成本",
+    alreadyDefinedRe: /总(?:体)?拥有成本\s*[（(]?\s*$/,
+  },
+  {
+    key: "TAM",
+    pattern: /(?<![A-Za-z0-9_/.-])TAM(?![A-Za-z0-9_/.-])/,
+    label: "潜在总市场规模",
+    alreadyDefinedRe: /(?:潜在总?市场规模|总市场空间)\s*[（(]?\s*$/,
+  },
+  {
+    key: "SAM",
+    pattern: /(?<![A-Za-z0-9_/.-])SAM(?![A-Za-z0-9_/.-])/,
+    label: "可服务市场规模",
+    alreadyDefinedRe: /可服务市场(?:规模|空间)\s*[（(]?\s*$/,
+  },
+  {
+    key: "SOM",
+    pattern: /(?<![A-Za-z0-9_/.-])SOM(?![A-Za-z0-9_/.-])/,
+    label: "可获取市场规模",
+    alreadyDefinedRe: /可获取市场(?:规模|空间)\s*[（(]?\s*$/,
+  },
+  {
+    key: "ASP",
+    pattern: /(?<![A-Za-z0-9_/.-])ASP(?![A-Za-z0-9_/.-])/,
+    label: "平均售价",
+    alreadyDefinedRe: /(?:平均售价|平均单价|均价)\s*[（(]?\s*$/,
+  },
+  {
+    key: "PEG",
+    pattern: /(?<![A-Za-z0-9_/.-])PEG(?![A-Za-z0-9_/.-])/,
+    label: "市盈率相对盈利增长比率",
+    alreadyDefinedRe: /市盈率相对盈利增长比率\s*[（(]?\s*$/,
+  },
+  {
+    key: "DSO",
+    pattern: /(?<![A-Za-z0-9_/.-])DSO(?![A-Za-z0-9_/.-])/,
+    label: "应收账款周转天数",
+    alreadyDefinedRe: /应收账款周转天数\s*[（(]?\s*$/,
+  },
+  {
+    key: "DIO",
+    pattern: /(?<![A-Za-z0-9_/.-])DIO(?![A-Za-z0-9_/.-])/,
+    label: "存货周转天数",
+    alreadyDefinedRe: /存货周转天数\s*[（(]?\s*$/,
+  },
+  {
+    key: "DPO",
+    pattern: /(?<![A-Za-z0-9_/.-])DPO(?![A-Za-z0-9_/.-])/,
+    label: "应付账款周转天数",
+    alreadyDefinedRe: /应付账款周转天数\s*[（(]?\s*$/,
+  },
+];
+
+function annotateAcronymsInText(text: string, seen: Set<string>): string {
+  let out = text;
+  for (const spec of ACRONYM_GLOSSARY) {
+    if (seen.has(spec.key)) continue;
+    const match = spec.pattern.exec(out);
+    if (!match || match.index === undefined) continue;
+    const start = match.index;
+    const token = match[0];
+    const end = start + token.length;
+    const before = out.slice(Math.max(0, start - 20), start);
+    const prevChar = start > 0 ? out[start - 1] : "";
+    const nextChar = end < out.length ? out[end] : "";
+    const insideParens =
+      (prevChar === "(" || prevChar === "（") && (nextChar === ")" || nextChar === "）");
+    // Skip matches inside an already-expanded parenthetical like `（Owner FCF）`
+    const trailingParen =
+      (nextChar === ")" || nextChar === "）") && /[（(][^）)]{0,16}$/.test(before);
+    if (insideParens || trailingParen || spec.alreadyDefinedRe.test(before)) {
+      seen.add(spec.key);
+      continue;
+    }
+    const trimLeadSpace =
+      start >= 2 && out[start - 1] === " " && /[\u4e00-\u9fff]/.test(out[start - 2]!);
+    const prefixEnd = trimLeadSpace ? start - 1 : start;
+    out = `${out.slice(0, prefixEnd)}${spec.label}（${token}）${out.slice(end)}`;
+    seen.add(spec.key);
+  }
+  return out;
+}
+
+/**
+ * Deterministically ensure core financial acronyms (EPS, FCF, ROIC, etc.) include
+ * their full Chinese name on first appearance across report prose sections.
+ */
+export function annotateFirstAcronyms(sections: ReportSection[]): void {
+  const seen = new Set<string>();
+  for (const section of sections) {
+    if (section.kind === "sources" || section.kind === "appendix") continue;
+    section.text = annotateAcronymsInText(section.text, seen);
+    if (section.subsections) {
+      section.subsections = section.subsections.map((sub) => ({
+        ...sub,
+        text: annotateAcronymsInText(sub.text, seen),
+      }));
+    }
+  }
+}
+
 function classifyValuationTable(
   table: TableBlock,
 ): "trailing_pe" | "core" | "relative" | "scenarios" | "workings" {
@@ -1009,9 +1188,19 @@ export function composeReport(
   );
 
   // --- Business model vs quarterly performance & medium/long-term outlook ---
+  const prod = d.product as Record<string, unknown> | undefined;
+  const hasProductStep = Boolean(prod && typeof prod === "object");
   const latestQSupp = v.latest_quarter ?? cycle?.latest_quarter ?? null;
   const [quarterly, trend] = quarterlyResults(fin, market.date, latestQSupp);
-  const segments = buildExhibit(d, "business", "segments", "业务拆解与跟踪指标");
+  const segments = buildExhibit(
+    d,
+    "business",
+    "segments",
+    hasProductStep ? "分部业务拆解与盈利驱动" : "业务拆解与跟踪指标",
+    hasProductStep
+      ? undefined
+      : ["业务或产品", "谁付费、如何收费", "最新报告期表现与同比", "跟踪指标"],
+  );
   const customers = buildExhibit(d, "business", "customers", "核心客户订单与回款跟踪");
   const updates = [b.growth, b.events].filter(Boolean).join("\n");
 
@@ -1039,8 +1228,6 @@ export function composeReport(
   }
 
   // --- Product portfolio & technical competitiveness (dedicated pillar on v2.1+ jobs) ---
-  const prod = d.product as Record<string, unknown> | undefined;
-  const hasProductStep = Boolean(prod && typeof prod === "object");
   if (hasProductStep) {
     const [prodTitle, prodText, prodSubs] = formatChapter(
       d,
@@ -1094,14 +1281,26 @@ export function composeReport(
     ? []
     : [
         ...buildExhibit(d, "industry", "roadmap", "核心业务产品路线图与代际竞争力"),
-        ...buildExhibit(d, "industry", "comparison", "核心竞争对手"),
+        ...buildExhibit(d, "industry", "comparison", "核心竞争对手", [
+          "可比公司或产品",
+          "同期经营或产品证据",
+          "可比边界和竞争影响",
+        ]),
       ];
   add(
     indTitle,
     indText,
     [
       ...legacyProductTables,
-      ...buildExhibit(d, "industry", "capacity", "产能释放与供需时间线"),
+      ...buildExhibit(
+        d,
+        "industry",
+        "capacity",
+        "产能释放与供需时间线",
+        hasProductStep
+          ? undefined
+          : ["投产或认证窗口", "厂商与项目", "有效供给及需求对照", "对价格和销量假设的影响"],
+      ),
       ...buildExhibit(d, "industry", "balance", "同口径供需增速"),
       ...peers,
     ],
@@ -1350,6 +1549,9 @@ export function composeReport(
   );
 
   const citations = renumberCitations(sections, job, d);
+  if (hasProductStep) {
+    annotateFirstAcronyms(sections);
+  }
   const asOf = v.as_of || timed || fin.date;
   const generatedAt = formatBeijingIso(clock.now()).slice(0, 16).replace("T", " ");
 

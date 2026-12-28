@@ -789,7 +789,6 @@ export function presentForwardMultiple(
     metricAxis,
     multipleAxis,
     sensitivityGrid,
-    hurdleEntries,
   } = comp;
 
   const isPe = key === "forward_pe";
@@ -933,17 +932,21 @@ export function presentForwardMultiple(
       pct(s.upside),
     ]);
   }
-  const hurdleNote = hurdleEntries
-    .map(
-      (h) =>
-        `要求 ${pct(h.hurdle, 0)} 回报对应买价上限 ${fmt(h.maxBuyPrice)} ${currency}${h.vsPrice !== null ? `（较现价 ${pct(h.vsPrice)}）` : ""}`,
-    )
-    .join("；");
+  const bearUpside = scenarios[0]!.upside;
+  const bullUpside = scenarios[2]!.upside;
+  let riskRewardNote = "";
+  if (price !== null && price > 0 && bearUpside !== null && bullUpside !== null) {
+    riskRewardNote = `按现价 ${fmt(price)} ${currency} 衡量，乐观情景空间 ${pct(bullUpside)}、悲观情景空间 ${pct(bearUpside)}`;
+    if (bullUpside > 0 && bearUpside < 0) {
+      riskRewardNote += `（上行/下行赔率 ${fmt(bullUpside / Math.abs(bearUpside))} 倍）`;
+    }
+    riskRewardNote += "。";
+  }
   tables.push({
     slot: "forward_scenarios",
     title: `${methodName}情景分析（FY${assumptions.metric_year}）`,
     rows: scenarioRows,
-    note: `悲观/基准/乐观为情景区间（未赋主观概率）。按基准估值倒推：${hurdleNote}。`,
+    note: `悲观/基准/乐观为情景区间（未赋主观概率）。${riskRewardNote}`,
   });
 
   const sensRows: string[][] = [
@@ -983,7 +986,7 @@ export function presentForwardMultiple(
     `${methodName}口径：锚定 FY${assumptions.metric_year} ${isPe ? "预期 EPS" : "预期收入"} ${fmt(assumptions.forward_metric)} 与目标倍数 ${fmt(assumptions.multiple)} 倍（悲观 ${fmt(assumptions.bear_multiple)} 倍 / 乐观 ${fmt(assumptions.bull_multiple)} 倍）` +
       (discountYears > 0 ? `，按 ${pct(discountRate)} 折现 ${discountYears} 年` : "") +
       (assumptions.diluted_shares ? `，基准稀释股数 ${fmt(effectiveShares)} 百万股` : "") +
-      `。${hurdleNote}。定价依据：${assumptions.basis}`,
+      `。${riskRewardNote}定价依据：${assumptions.basis}`,
   );
 
   return {

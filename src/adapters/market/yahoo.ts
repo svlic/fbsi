@@ -1513,7 +1513,7 @@ export function createMarketDataAdapter(deps: MarketDataAdapterDeps = {}): Marke
       source,
     };
     if (earlyClose) {
-      result.early_close_note = `${latest} 为${earlyClose.label}（仅 ${earlyClose.hours.toFixed(1)}/${earlyClose.normalHours.toFixed(1)} 小时），缺分时累计量基准时不得仅凭全天量比判定缩量或弱势，须待完整交易日复核。`;
+      result.early_close_note = `${latest} 为${earlyClose.label}（交易时长 ${earlyClose.hours.toFixed(1)}/${earlyClose.normalHours.toFixed(1)} 小时），全天成交量待完整交易日复核。`;
     }
 
     const warnings: string[] = [];
