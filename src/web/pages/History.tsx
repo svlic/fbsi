@@ -102,6 +102,7 @@ export function HistoryPage({
                   <b>{j.symbol}</b>　{j.name}
                   <small>
                     {formatCnDate(j.end || j.start)} · {jobModeLabel(j)}
+                    {j.strategy_name ? ` · ${j.strategy_name}` : ""}
                   </small>
                 </div>
                 <span class={`badge ${j.status}`}>{STATUS_LABELS[j.status] ?? j.status}</span>

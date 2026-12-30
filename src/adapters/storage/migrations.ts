@@ -212,6 +212,12 @@ export function migrateJob(raw: unknown): JobRecord {
   if (isRecord(raw.config)) {
     candidate.config = StoredSettingsSchema.parse(raw.config);
   }
+  if (typeof raw.strategy_id === "string" && raw.strategy_id.length > 0) {
+    candidate.strategy_id = raw.strategy_id;
+  }
+  if (typeof raw.strategy_name === "string" && raw.strategy_name.length > 0) {
+    candidate.strategy_name = raw.strategy_name;
+  }
   if (isRecord(raw.prompts)) {
     const prompts: Record<string, string> = {};
     for (const [k, v] of Object.entries(raw.prompts)) {

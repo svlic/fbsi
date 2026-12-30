@@ -4,7 +4,11 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { JobSummary, SettingsResponse } from "../../shared/contracts.js";
+import type {
+  JobSummary,
+  PromptStrategySummary,
+  SettingsResponse,
+} from "../../shared/contracts.js";
 import {
   api,
   formatCnDate,
@@ -85,6 +89,7 @@ function SvgIcon({ name }: { name: keyof typeof ICON_PATHS }) {
 
 export interface HomePageProps {
   cfg: SettingsResponse;
+  activeStrategy: PromptStrategySummary | null;
   jobs: JobSummary[];
   draft: ResearchDraft | null;
   onConsumeDraft: () => void;
@@ -94,6 +99,7 @@ export interface HomePageProps {
 
 export function HomePage({
   cfg,
+  activeStrategy,
   jobs,
   draft,
   onConsumeDraft,
@@ -248,11 +254,18 @@ export function HomePage({
             onInput={(e) => setQuestion((e.currentTarget as HTMLTextAreaElement).value)}
           />
           <div class="row">
-            <small>
-              {cfg.configured
-                ? "各角色独立联网，多轮搜索可能产生额外费用"
-                : "开始研究前，请先配置模型和 API Key"}
-            </small>
+            <div class="query-hint">
+              <small>
+                {cfg.configured
+                  ? "各角色独立联网，多轮搜索可能产生额外费用"
+                  : "开始研究前，请先配置模型和 API Key"}
+              </small>
+              {activeStrategy && (
+                <a class="strategy-pill" href="#settings" title="前往设置切换 Prompt 策略">
+                  策略：{activeStrategy.name}
+                </a>
+              )}
+            </div>
             <button
               type="submit"
               class="primary"
@@ -305,6 +318,7 @@ export function HomePage({
                   <b>{j.symbol}</b>　{j.name}
                   <small>
                     {formatCnDate(j.end || j.start)} · {jobModeLabel(j)}
+                    {j.strategy_name ? ` · ${j.strategy_name}` : ""}
                   </small>
                 </div>
                 <span class={`badge ${j.status}`}>{STATUS_LABELS[j.status] ?? j.status}</span>

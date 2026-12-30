@@ -174,6 +174,10 @@ export type ActorRole = keyof typeof ROLES;
 export const DONE_STATUSES = ["Completed", "Partial"] as const;
 export const ACTIVE_STATUSES = ["Pending", "Running", "Retrying"] as const;
 
+export const DEFAULT_STRATEGY_ID = "default" as const;
+export const DEFAULT_STRATEGY_NAME = "默认策略" as const;
+export const DEFAULT_STRATEGY_DESCRIPTION = "系统内置默认 Prompt 策略" as const;
+
 export const JOB_SUMMARY_KEYS = [
   "id",
   "symbol",
@@ -184,6 +188,8 @@ export const JOB_SUMMARY_KEYS = [
   "status",
   "mock",
   "question",
+  "strategy_id",
+  "strategy_name",
 ] as const;
 
 export interface PipelineStepSpec {

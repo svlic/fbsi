@@ -414,4 +414,119 @@ describe("SQLite Storage Adapter — CRUD, permissions, settings & prompt valida
       store.close();
     }
   });
+
+  it("manages prompt strategies (create, clone, switch, update, reset, delete) and isolates overrides per strategy", () => {
+    const tmp = makeTempDir();
+    const store = openSqliteStore(tmp, undefined, {
+      defaultPrompts: {
+        "rules.shared": "默认规则",
+        "step.product.focus": "默认产品重点",
+      },
+    });
+
+    try {
+      // Built-in default strategy seeded and active
+      const initialList = store.listPromptStrategies();
+      expect(initialList).toHaveLength(1);
+      expect(initialList[0]?.id).toBe("default");
+      expect(initialList[0]?.builtin).toBe(true);
+      expect(store.getActivePromptStrategyId()).toBe("default");
+
+      // Customize default strategy (including previously missing keys like step.product.focus & method.forward_pe)
+      store.savePromptOverrides({
+        "rules.shared": "默认策略共享规则",
+        "step.product.focus": "默认策略产品重点",
+        "method.forward_pe": "默认远期PE口径",
+      });
+
+      // Create a custom strategy from scratch (not activated)
+      const valueStrategy = store.createPromptStrategy({
+        name: "深度价值策略",
+        description: "偏重现金流与安全边际",
+        overrides: { "rules.shared": "价值投资共享规范" },
+      });
+      expect(valueStrategy.builtin).toBe(false);
+      expect(valueStrategy.overrides).toEqual({ "rules.shared": "价值投资共享规范" });
+      expect(store.getActivePromptStrategyId()).toBe("default");
+
+      // Duplicate name rejected (case-insensitive)
+      expect(() => store.createPromptStrategy({ name: "  深度价值策略 " })).toThrow("已存在");
+
+      // Clone from default strategy and activate immediately
+      const cloned = store.createPromptStrategy({
+        name: "成长动量策略",
+        cloneFrom: "default",
+        overrides: { "step.verify.focus": "核验核心增长指标" },
+        activate: true,
+      });
+      expect(store.getActivePromptStrategyId()).toBe(cloned.id);
+      expect(cloned.overrides).toEqual({
+        "rules.shared": "默认策略共享规则",
+        "step.product.focus": "默认策略产品重点",
+        "method.forward_pe": "默认远期PE口径",
+        "step.verify.focus": "核验核心增长指标",
+      });
+
+      // Active-strategy helpers now operate on `cloned`, leaving `default` and `valueStrategy` untouched
+      store.savePromptOverrides({ "rules.shared": "成长策略专属规则" });
+      expect(store.loadPromptOverrides()["rules.shared"]).toBe("成长策略专属规则");
+      expect(store.getPromptStrategy("default")?.overrides["rules.shared"]).toBe(
+        "默认策略共享规则",
+      );
+      expect(store.getPromptStrategy(valueStrategy.id)?.overrides["rules.shared"]).toBe(
+        "价值投资共享规范",
+      );
+
+      // Update metadata and reset a single prompt key on a specific strategy
+      const renamed = store.updatePromptStrategy(valueStrategy.id, {
+        name: "保守价值策略",
+        description: "强调自由现金流与下行保护",
+      });
+      expect(renamed.name).toBe("保守价值策略");
+      expect(renamed.description).toBe("强调自由现金流与下行保护");
+
+      const afterResetOne = store.resetPromptStrategyPrompts(cloned.id, "step.verify.focus");
+      expect(afterResetOne.overrides["step.verify.focus"]).toBeUndefined();
+      expect(afterResetOne.overrides["rules.shared"]).toBe("成长策略专属规则");
+
+      const afterResetAll = store.resetPromptStrategyPrompts(cloned.id);
+      expect(afterResetAll.overrides).toEqual({});
+
+      // Built-in default strategy cannot be deleted
+      expect(() => store.deletePromptStrategy("default")).toThrow("不可删除");
+
+      // Deleting the active custom strategy automatically falls back to default
+      const delRes = store.deletePromptStrategy(cloned.id);
+      expect(delRes.activeStrategyId).toBe("default");
+      expect(store.getActivePromptStrategyId()).toBe("default");
+      expect(store.listPromptStrategies().map((s) => s.id)).toEqual(["default", valueStrategy.id]);
+
+      // Switch active strategy explicitly
+      store.setActivePromptStrategy(valueStrategy.id);
+      expect(store.getActivePromptStrategyId()).toBe(valueStrategy.id);
+      expect(store.loadPromptOverrides()).toEqual({ "rules.shared": "价值投资共享规范" });
+    } finally {
+      store.close();
+    }
+  });
+
+  it("migrates legacy prompts table rows into the built-in default strategy on legacy_research.db", () => {
+    const tmp = makeTempDir();
+    fs.copyFileSync(LEGACY_FIXTURE_DB, path.join(tmp, "research.db"));
+
+    const store = openSqliteStore(tmp);
+    try {
+      const strategies = store.listPromptStrategies();
+      expect(strategies).toHaveLength(1);
+      expect(strategies[0]?.id).toBe("default");
+      expect(strategies[0]?.builtin).toBe(true);
+      expect(store.getActivePromptStrategyId()).toBe("default");
+      expect(Object.keys(strategies[0]!.overrides).sort()).toEqual([
+        "rules.shared",
+        "step.plan.focus",
+      ]);
+    } finally {
+      store.close();
+    }
+  });
 });

@@ -125,10 +125,63 @@ export const PromptSpecItemSchema = z.object({
 });
 export type PromptSpecItem = z.infer<typeof PromptSpecItemSchema>;
 
+const StrategyNameSchema = z
+  .string()
+  .trim()
+  .min(1, "策略名称不能为空")
+  .max(60, "策略名称不能超过 60 字");
+
+const StrategyDescriptionSchema = z.string().trim().max(200, "策略说明不能超过 200 字");
+
+export const PromptStrategySchema = z.object({
+  id: z.string().min(1).max(64),
+  name: StrategyNameSchema,
+  description: StrategyDescriptionSchema.default(""),
+  builtin: z.boolean().default(false),
+  overrides: z.record(z.string(), z.string()).default({}),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+export type PromptStrategy = z.infer<typeof PromptStrategySchema>;
+
+export const PromptStrategySummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string(),
+  builtin: z.boolean(),
+  active: z.boolean(),
+  customized_count: z.number().int().min(0),
+  created_at: z.string(),
+  updated_at: z.string(),
+});
+export type PromptStrategySummary = z.infer<typeof PromptStrategySummarySchema>;
+
+export const PromptStrategyCreateSchema = z.strictObject({
+  name: StrategyNameSchema,
+  description: StrategyDescriptionSchema.default(""),
+  clone_from: z.string().trim().min(1).max(64).optional(),
+  overrides: z.record(z.string(), z.string()).optional(),
+  activate: z.boolean().default(false),
+});
+export type PromptStrategyCreate = z.infer<typeof PromptStrategyCreateSchema>;
+
+export const PromptStrategyUpdateSchema = z
+  .strictObject({
+    name: StrategyNameSchema.optional(),
+    description: StrategyDescriptionSchema.optional(),
+    overrides: z.record(z.string(), z.string()).optional(),
+  })
+  .refine(
+    (v) => v.name !== undefined || v.description !== undefined || v.overrides !== undefined,
+    "至少提供一个待更新字段",
+  );
+export type PromptStrategyUpdate = z.infer<typeof PromptStrategyUpdateSchema>;
+
 export const JobQuerySchema = z.object({
   symbol: z.string().regex(/^[A-Za-z0-9.-]{1,20}$/, "证券代码格式无效"),
   question: z.string().max(2000).default(""),
   source: z.literal("Yahoo").nullable().optional(),
+  strategy_id: z.string().trim().min(1).max(64).optional(),
 });
 export type JobQuery = z.infer<typeof JobQuerySchema>;
 
@@ -753,6 +806,8 @@ export const JobRecordSchema = z.object({
   end: z.string().nullable().optional(),
   error: z.string().optional(),
   config: StoredSettingsSchema.optional(),
+  strategy_id: z.string().optional(),
+  strategy_name: z.string().optional(),
   prompts: z.record(z.string(), z.string()).optional(),
   steps: z.record(z.string(), StepStateSchema),
   previous_report: PreviousReportSchema.optional(),
@@ -770,5 +825,7 @@ export const JobSummarySchema = z.object({
   status: JobStatusSchema,
   mock: z.boolean(),
   question: z.string().nullable(),
+  strategy_id: z.string().optional(),
+  strategy_name: z.string().optional(),
 });
 export type JobSummary = z.infer<typeof JobSummarySchema>;

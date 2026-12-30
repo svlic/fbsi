@@ -418,7 +418,10 @@ export function TaskPage({ initialJob, autoRedirect, onRefreshRoute, onNotice }:
     <div class="page work">
       <div class="row">
         <div>
-          <div class="eyebrow">{jobModeLabel(job)}</div>
+          <div class="eyebrow">
+            {jobModeLabel(job)}
+            {job.strategy_name ? ` · 策略：${job.strategy_name}` : ""}
+          </div>
           <h1>
             {job.symbol}　{job.name}
           </h1>

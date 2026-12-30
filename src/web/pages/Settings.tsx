@@ -1,11 +1,15 @@
 /**
- * System settings & grouped Prompt template overrides editor.
+ * System settings, Prompt strategy management/switching, and grouped Prompt template editor.
  */
 
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useMemo, useState } from "preact/hooks";
 import { DEFAULT_SEARCH_BUDGETS, type SearchStepKey } from "../../shared/constants.js";
-import type { PromptSpecItem, SettingsResponse } from "../../shared/contracts.js";
-import { api } from "../api.js";
+import type {
+  PromptSpecItem,
+  PromptStrategySummary,
+  SettingsResponse,
+} from "../../shared/contracts.js";
+import { api, type PromptStrategiesResponse, type PromptStrategyDetailResponse } from "../api.js";
 
 const BUDGET_FIELDS: Array<{ key: SearchStepKey; label: string }> = [
   { key: "plan", label: "规划 (plan)" },
@@ -20,10 +24,11 @@ const BUDGET_FIELDS: Array<{ key: SearchStepKey; label: string }> = [
 export interface SettingsPageProps {
   cfg: SettingsResponse;
   onUpdated: (next: SettingsResponse) => void;
+  onStrategiesUpdated?: (next: PromptStrategiesResponse) => void;
   onNotice: (msg: string) => void;
 }
 
-export function SettingsPage({ cfg, onUpdated, onNotice }: SettingsPageProps) {
+export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: SettingsPageProps) {
   const [base, setBase] = useState(cfg.base ?? "");
   const [model, setModel] = useState(cfg.model ?? "");
   const [key, setKey] = useState("");
@@ -40,27 +45,95 @@ export function SettingsPage({ cfg, onUpdated, onNotice }: SettingsPageProps) {
   const [includeCandles, setIncludeCandles] = useState(Boolean(cfg.include_candles));
   const [saving, setSaving] = useState(false);
 
+  // Prompt strategies state
+  const [strategies, setStrategies] = useState<PromptStrategySummary[] | null>(null);
+  const [activeStrategyId, setActiveStrategyId] = useState<string>("");
+  const [selectedStrategyId, setSelectedStrategyId] = useState<string>("");
   const [prompts, setPrompts] = useState<PromptSpecItem[] | null>(null);
   const [promptDrafts, setPromptDrafts] = useState<Record<string, string>>({});
   const [savingPrompts, setSavingPrompts] = useState(false);
+  const [busyStrategy, setBusyStrategy] = useState(false);
 
-  const loadPrompts = async () => {
+  // Create strategy inline form
+  const [showCreateForm, setShowCreateForm] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [newDescription, setNewDescription] = useState("");
+  const [cloneFromId, setCloneFromId] = useState("");
+  const [activateOnCreate, setActivateOnCreate] = useState(true);
+
+  // Edit metadata inline form
+  const [showEditMeta, setShowEditMeta] = useState(false);
+  const [editName, setEditName] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+
+  const syncDraftsFromItems = (items: PromptSpecItem[]) => {
+    setPrompts(items);
+    const map: Record<string, string> = {};
+    for (const item of items) {
+      map[item.key] = item.value;
+    }
+    setPromptDrafts(map);
+  };
+
+  const hasUnsavedPromptChanges = useMemo(() => {
+    if (!prompts) return false;
+    return prompts.some((item) => (promptDrafts[item.key] ?? item.value) !== item.value);
+  }, [prompts, promptDrafts]);
+
+  const loadStrategyDetail = async (strategyId: string) => {
     try {
-      const data = await api<{ items: PromptSpecItem[] }>("prompts");
-      setPrompts(data.items);
-      const map: Record<string, string> = {};
-      for (const item of data.items) {
-        map[item.key] = item.value;
-      }
-      setPromptDrafts(map);
+      const detail = await api<PromptStrategyDetailResponse>(
+        `prompt-strategies/${encodeURIComponent(strategyId)}`,
+      );
+      setActiveStrategyId(detail.active_id);
+      setSelectedStrategyId(detail.strategy.id);
+      syncDraftsFromItems(detail.items);
+      setStrategies((prev) =>
+        prev
+          ? prev.map((s) =>
+              s.id === detail.strategy.id
+                ? detail.strategy
+                : { ...s, active: s.id === detail.active_id },
+            )
+          : prev,
+      );
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : "加载 Prompt 配置失败");
+      onNotice(err instanceof Error ? err.message : "加载策略 Prompt 配置失败");
+    }
+  };
+
+  const loadStrategies = async (preferredSelectedId?: string) => {
+    try {
+      const list = await api<PromptStrategiesResponse>("prompt-strategies");
+      setStrategies(list.items);
+      setActiveStrategyId(list.active_id);
+      onStrategiesUpdated?.(list);
+
+      const targetId =
+        preferredSelectedId && list.items.some((s) => s.id === preferredSelectedId)
+          ? preferredSelectedId
+          : list.active_id || list.items[0]?.id || "";
+      if (targetId) {
+        await loadStrategyDetail(targetId);
+      }
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : "加载 Prompt 策略失败");
     }
   };
 
   useEffect(() => {
-    void loadPrompts();
+    void loadStrategies();
   }, []);
+
+  const selectedStrategy = useMemo(
+    () => strategies?.find((s) => s.id === selectedStrategyId) ?? null,
+    [strategies, selectedStrategyId],
+  );
+
+  const activeStrategy = useMemo(
+    () => strategies?.find((s) => s.id === activeStrategyId) ?? null,
+    [strategies, activeStrategyId],
+  );
 
   const handleSaveSettings = async (e: Event) => {
     e.preventDefault();
@@ -98,13 +171,186 @@ export function SettingsPage({ cfg, onUpdated, onNotice }: SettingsPageProps) {
     }
   };
 
-  const handleSavePrompts = async () => {
-    if (savingPrompts) return;
+  const handleSelectStrategy = async (strategyId: string) => {
+    if (strategyId === selectedStrategyId) return;
+    if (
+      hasUnsavedPromptChanges &&
+      !window.confirm("当前策略存在未保存的 Prompt 修改，切换查看将丢弃未保存内容，确认继续？")
+    ) {
+      return;
+    }
+    setShowEditMeta(false);
+    setPrompts(null);
+    await loadStrategyDetail(strategyId);
+  };
+
+  const handleActivateStrategy = async (strategyId: string) => {
+    if (busyStrategy) return;
+    setBusyStrategy(true);
+    try {
+      const res = await api<PromptStrategyDetailResponse>(
+        `prompt-strategies/${encodeURIComponent(strategyId)}/activate`,
+        "POST",
+      );
+      setActiveStrategyId(res.active_id);
+      const list = await api<PromptStrategiesResponse>("prompt-strategies");
+      setStrategies(list.items);
+      onStrategiesUpdated?.(list);
+      if (selectedStrategyId === strategyId) {
+        syncDraftsFromItems(res.items);
+      }
+      onNotice(`已切换当前生效策略为「${res.strategy.name}」`);
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : "切换策略失败");
+    } finally {
+      setBusyStrategy(false);
+    }
+  };
+
+  const openCreateForm = (cloneSource?: PromptStrategySummary) => {
+    setShowEditMeta(false);
+    if (cloneSource) {
+      setNewName(`${cloneSource.name} 副本`);
+      setNewDescription(cloneSource.description);
+      setCloneFromId(cloneSource.id);
+    } else {
+      setNewName("");
+      setNewDescription("");
+      setCloneFromId("");
+    }
+    setActivateOnCreate(true);
+    setShowCreateForm(true);
+  };
+
+  const handleCreateStrategy = async (e: Event) => {
+    e.preventDefault();
+    if (busyStrategy) return;
+    const trimmedName = newName.trim();
+    if (!trimmedName) {
+      onNotice("请输入策略名称");
+      return;
+    }
+    setBusyStrategy(true);
+    try {
+      const payload: Record<string, unknown> = {
+        name: trimmedName,
+        description: newDescription.trim(),
+        activate: activateOnCreate,
+      };
+      if (cloneFromId) {
+        payload.clone_from = cloneFromId;
+      }
+      const created = await api<PromptStrategyDetailResponse>("prompt-strategies", "POST", payload);
+      setShowCreateForm(false);
+      setNewName("");
+      setNewDescription("");
+      setCloneFromId("");
+      onNotice(
+        activateOnCreate
+          ? `已创建并启用策略「${created.strategy.name}」`
+          : `已创建策略「${created.strategy.name}」`,
+      );
+      await loadStrategies(created.strategy.id);
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : "创建策略失败");
+    } finally {
+      setBusyStrategy(false);
+    }
+  };
+
+  const openEditMetaForm = () => {
+    if (!selectedStrategy) return;
+    setShowCreateForm(false);
+    setEditName(selectedStrategy.name);
+    setEditDescription(selectedStrategy.description);
+    setShowEditMeta(true);
+  };
+
+  const handleSaveMeta = async (e: Event) => {
+    e.preventDefault();
+    if (!selectedStrategy || busyStrategy) return;
+    const trimmedName = editName.trim();
+    if (!trimmedName) {
+      onNotice("策略名称不能为空");
+      return;
+    }
+    setBusyStrategy(true);
+    try {
+      const updated = await api<PromptStrategyDetailResponse>(
+        `prompt-strategies/${encodeURIComponent(selectedStrategy.id)}`,
+        "PUT",
+        {
+          name: trimmedName,
+          description: editDescription.trim(),
+        },
+      );
+      setShowEditMeta(false);
+      onNotice(`策略信息已更新为「${updated.strategy.name}」`);
+      const list = await api<PromptStrategiesResponse>("prompt-strategies");
+      setStrategies(list.items);
+      setActiveStrategyId(list.active_id);
+      onStrategiesUpdated?.(list);
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : "更新策略信息失败");
+    } finally {
+      setBusyStrategy(false);
+    }
+  };
+
+  const handleDeleteStrategy = async (strategy: PromptStrategySummary) => {
+    if (strategy.builtin || busyStrategy) return;
+    const confirmText = strategy.active
+      ? `确认永久删除当前生效策略「${strategy.name}」？删除后将自动切回默认策略。`
+      : `确认永久删除策略「${strategy.name}」及其全部 Prompt 配置？`;
+    if (!window.confirm(confirmText)) return;
+    setBusyStrategy(true);
+    try {
+      const res = await api<PromptStrategiesResponse>(
+        `prompt-strategies/${encodeURIComponent(strategy.id)}`,
+        "DELETE",
+      );
+      setShowEditMeta(false);
+      setStrategies(res.items);
+      setActiveStrategyId(res.active_id);
+      onStrategiesUpdated?.(res);
+      onNotice(
+        strategy.active
+          ? `已删除策略「${strategy.name}」，并自动切换回默认策略`
+          : `已删除策略「${strategy.name}」`,
+      );
+      await loadStrategyDetail(res.active_id);
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : "删除策略失败");
+    } finally {
+      setBusyStrategy(false);
+    }
+  };
+
+  const handleSavePrompts = async (alsoActivate = false) => {
+    if (!selectedStrategyId || savingPrompts) return;
     setSavingPrompts(true);
     try {
-      await api("prompts", "PUT", { overrides: promptDrafts });
-      onNotice("Prompt 配置已保存");
-      await loadPrompts();
+      const updated = await api<PromptStrategyDetailResponse>(
+        `prompt-strategies/${encodeURIComponent(selectedStrategyId)}`,
+        "PUT",
+        { overrides: promptDrafts },
+      );
+      syncDraftsFromItems(updated.items);
+      if (alsoActivate && !updated.strategy.active) {
+        await api<PromptStrategyDetailResponse>(
+          `prompt-strategies/${encodeURIComponent(selectedStrategyId)}/activate`,
+          "POST",
+        );
+      }
+      const list = await api<PromptStrategiesResponse>("prompt-strategies");
+      setStrategies(list.items);
+      setActiveStrategyId(list.active_id);
+      onStrategiesUpdated?.(list);
+      onNotice(
+        alsoActivate
+          ? `已保存并启用策略「${updated.strategy.name}」`
+          : `策略「${updated.strategy.name}」的 Prompt 配置已保存`,
+      );
     } catch (err) {
       onNotice(err instanceof Error ? err.message : "保存 Prompt 配置失败");
     } finally {
@@ -113,21 +359,37 @@ export function SettingsPage({ cfg, onUpdated, onNotice }: SettingsPageProps) {
   };
 
   const handleResetPrompt = async (promptKey: string) => {
+    if (!selectedStrategyId) return;
     try {
-      await api(`prompts/${encodeURIComponent(promptKey)}`, "DELETE");
+      const res = await api<PromptStrategyDetailResponse>(
+        `prompt-strategies/${encodeURIComponent(selectedStrategyId)}/prompts/${encodeURIComponent(promptKey)}`,
+        "DELETE",
+      );
+      syncDraftsFromItems(res.items);
+      const list = await api<PromptStrategiesResponse>("prompt-strategies");
+      setStrategies(list.items);
+      onStrategiesUpdated?.(list);
       onNotice("已恢复该项默认 Prompt");
-      await loadPrompts();
     } catch (err) {
       onNotice(err instanceof Error ? err.message : "恢复默认失败");
     }
   };
 
   const handleResetAllPrompts = async () => {
-    if (!window.confirm("确认将全部 Prompt 恢复为系统默认值？")) return;
+    if (!selectedStrategy) return;
+    if (!window.confirm(`确认将策略「${selectedStrategy.name}」的全部 Prompt 恢复为系统默认值？`)) {
+      return;
+    }
     try {
-      await api("prompts", "DELETE");
-      onNotice("已全部恢复默认 Prompt");
-      await loadPrompts();
+      const res = await api<PromptStrategyDetailResponse>(
+        `prompt-strategies/${encodeURIComponent(selectedStrategy.id)}/prompts`,
+        "DELETE",
+      );
+      syncDraftsFromItems(res.items);
+      const list = await api<PromptStrategiesResponse>("prompt-strategies");
+      setStrategies(list.items);
+      onStrategiesUpdated?.(list);
+      onNotice(`策略「${selectedStrategy.name}」已全部恢复默认 Prompt`);
     } catch (err) {
       onNotice(err instanceof Error ? err.message : "全部恢复默认失败");
     }
@@ -314,20 +576,252 @@ export function SettingsPage({ cfg, onUpdated, onNotice }: SettingsPageProps) {
 
       <section id="prompts-panel" class="prompts-panel">
         <div class="row">
-          <h3>Prompt 模板配置</h3>
+          <h3>Prompt 策略与模板配置</h3>
           <button
             type="button"
             class="outline"
-            id="reset-all-prompts"
-            onClick={() => void handleResetAllPrompts()}
+            id="create-strategy-btn"
+            disabled={busyStrategy}
+            onClick={() => openCreateForm()}
           >
-            全部恢复默认
+            + 新建策略
           </button>
         </div>
         <p>
-          所有研究节点与估值方法的 Prompt
-          均可在线调整，留空或点击恢复默认将回退系统内置模板。保存后对新发起或恢复的研究立即生效。
+          每个策略对应一套完整的 Prompt
+          配置（通用规范、节点职责、估值方法）。可在下方切换当前生效策略，切换后对新发起或恢复的研究立即生效。
+          {activeStrategy && (
+            <>
+              {" "}
+              当前生效：<b>{activeStrategy.name}</b>
+            </>
+          )}
         </p>
+
+        {strategies === null ? (
+          <p class="empty">加载 Prompt 策略…</p>
+        ) : (
+          <div class="strategy-grid" id="strategy-list">
+            {strategies.map((s) => {
+              const isSelected = s.id === selectedStrategyId;
+              return (
+                <div
+                  key={s.id}
+                  class={`strategy-card${isSelected ? " selected" : ""}${s.active ? " active" : ""}`}
+                >
+                  <button
+                    type="button"
+                    class="strategy-select-btn"
+                    aria-pressed={isSelected}
+                    onClick={() => void handleSelectStrategy(s.id)}
+                  >
+                    <div class="row strategy-card-head">
+                      <b class="strategy-name">{s.name}</b>
+                      <div class="strategy-badges">
+                        {s.active && <span class="badge Completed">当前生效</span>}
+                        {s.builtin && <span class="badge">内置</span>}
+                      </div>
+                    </div>
+                    {s.description && <small class="strategy-desc">{s.description}</small>}
+                  </button>
+                  <div class="row strategy-card-foot">
+                    <small>
+                      {s.customized_count > 0
+                        ? `已自定义 ${s.customized_count} 项`
+                        : "全部使用默认模板"}
+                    </small>
+                    {!s.active && (
+                      <button
+                        type="button"
+                        class="outline strategy-switch-btn"
+                        disabled={busyStrategy}
+                        onClick={() => void handleActivateStrategy(s.id)}
+                      >
+                        设为当前
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {showCreateForm && (
+          <form
+            class="card strategy-form"
+            id="create-strategy-form"
+            onSubmit={handleCreateStrategy}
+          >
+            <h4>新建 Prompt 策略</h4>
+            <div class="grid">
+              <label>
+                策略名称
+                <input
+                  name="strategy_name"
+                  maxLength={60}
+                  required
+                  placeholder="例如：深度价值 / 成长动量 / 精简快评"
+                  value={newName}
+                  onInput={(e) => setNewName((e.currentTarget as HTMLInputElement).value)}
+                />
+              </label>
+              <label>
+                初始 Prompt 来源
+                <select
+                  name="clone_from"
+                  value={cloneFromId}
+                  onChange={(e) => setCloneFromId((e.currentTarget as HTMLSelectElement).value)}
+                >
+                  <option value="">系统默认模板（空白起步）</option>
+                  {(strategies ?? []).map((s) => (
+                    <option key={s.id} value={s.id}>
+                      复制策略：{s.name}（{s.customized_count} 项自定义）
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <label class="strategy-field">
+              策略说明（选填）
+              <input
+                name="strategy_description"
+                maxLength={200}
+                placeholder="简要描述该策略的分析侧重点与适用场景"
+                value={newDescription}
+                onInput={(e) => setNewDescription((e.currentTarget as HTMLInputElement).value)}
+              />
+            </label>
+            <label class="strategy-check">
+              <input
+                type="checkbox"
+                checked={activateOnCreate}
+                onChange={(e) => setActivateOnCreate((e.currentTarget as HTMLInputElement).checked)}
+              />{" "}
+              创建后立即设为当前生效策略
+            </label>
+            <div class="strategy-form-actions">
+              <button
+                type="button"
+                class="outline"
+                onClick={() => setShowCreateForm(false)}
+                disabled={busyStrategy}
+              >
+                取消
+              </button>
+              <button type="submit" class="primary" disabled={busyStrategy}>
+                创建策略
+              </button>
+            </div>
+          </form>
+        )}
+
+        {selectedStrategy && (
+          <div class="strategy-editor-bar">
+            <div class="row strategy-editor-head">
+              <div>
+                <div class="row" style={{ justifyContent: "flex-start", gap: "8px" }}>
+                  <h4>正在编辑：{selectedStrategy.name}</h4>
+                  {selectedStrategy.active ? (
+                    <span class="badge Completed">当前生效</span>
+                  ) : (
+                    <span class="badge">未启用</span>
+                  )}
+                  {hasUnsavedPromptChanges && <span class="badge Partial">有未保存修改</span>}
+                </div>
+                {selectedStrategy.description && <small>{selectedStrategy.description}</small>}
+              </div>
+              <div class="strategy-toolbar">
+                {!selectedStrategy.active && (
+                  <button
+                    type="button"
+                    class="primary"
+                    disabled={busyStrategy}
+                    onClick={() => void handleActivateStrategy(selectedStrategy.id)}
+                  >
+                    启用此策略
+                  </button>
+                )}
+                <button
+                  type="button"
+                  class="outline"
+                  disabled={busyStrategy}
+                  onClick={openEditMetaForm}
+                >
+                  编辑信息
+                </button>
+                <button
+                  type="button"
+                  class="outline"
+                  disabled={busyStrategy}
+                  onClick={() => openCreateForm(selectedStrategy)}
+                >
+                  复制策略
+                </button>
+                <button
+                  type="button"
+                  class="outline"
+                  id="reset-all-prompts"
+                  disabled={busyStrategy || savingPrompts}
+                  onClick={() => void handleResetAllPrompts()}
+                >
+                  全部恢复默认
+                </button>
+                {!selectedStrategy.builtin && (
+                  <button
+                    type="button"
+                    class="outline danger"
+                    disabled={busyStrategy}
+                    onClick={() => void handleDeleteStrategy(selectedStrategy)}
+                  >
+                    删除策略
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {showEditMeta && (
+              <form class="card strategy-form" onSubmit={handleSaveMeta}>
+                <h4>编辑策略信息</h4>
+                <div class="grid">
+                  <label>
+                    策略名称
+                    <input
+                      maxLength={60}
+                      required
+                      value={editName}
+                      onInput={(e) => setEditName((e.currentTarget as HTMLInputElement).value)}
+                    />
+                  </label>
+                  <label>
+                    策略说明
+                    <input
+                      maxLength={200}
+                      value={editDescription}
+                      onInput={(e) =>
+                        setEditDescription((e.currentTarget as HTMLInputElement).value)
+                      }
+                    />
+                  </label>
+                </div>
+                <div class="strategy-form-actions">
+                  <button
+                    type="button"
+                    class="outline"
+                    onClick={() => setShowEditMeta(false)}
+                    disabled={busyStrategy}
+                  >
+                    取消
+                  </button>
+                  <button type="submit" class="primary" disabled={busyStrategy}>
+                    保存信息
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        )}
+
         <div id="prompts-list">
           {prompts === null ? (
             <p class="empty">加载 Prompt 配置…</p>
@@ -374,14 +868,26 @@ export function SettingsPage({ cfg, onUpdated, onNotice }: SettingsPageProps) {
                 </details>
               ))}
               <div class="prompt-actions">
+                {selectedStrategy && !selectedStrategy.active && (
+                  <button
+                    type="button"
+                    class="outline"
+                    disabled={savingPrompts || busyStrategy}
+                    onClick={() => void handleSavePrompts(true)}
+                  >
+                    保存并启用此策略
+                  </button>
+                )}
                 <button
                   type="button"
                   class="primary"
                   id="save-prompts"
                   disabled={savingPrompts}
-                  onClick={() => void handleSavePrompts()}
+                  onClick={() => void handleSavePrompts(false)}
                 >
-                  保存 Prompt 配置
+                  {selectedStrategy
+                    ? `保存「${selectedStrategy.name}」的 Prompt`
+                    : "保存 Prompt 配置"}
                 </button>
               </div>
             </>

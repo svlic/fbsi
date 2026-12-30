@@ -816,4 +816,190 @@ describe("FBSI Hono API", () => {
 
     store.close();
   });
+
+  it("supports prompt strategy CRUD, switching, cloning, and injects the active strategy into research jobs", async () => {
+    const clock = createSystemClock();
+    const store = createTempStore(clock);
+    const observedInstructions: string[] = [];
+
+    const app = createApp({
+      store,
+      market: createFakeMarket(),
+      llm: createFakeLlm((req) => {
+        observedInstructions.push(req.instructions);
+        return null;
+      }),
+      clock,
+    });
+    await configureApp(app);
+
+    // 1. List initial strategies -> built-in default is active
+    const listRes = await app.request("/api/prompt-strategies");
+    expect(listRes.status).toBe(200);
+    const initialList = (await listRes.json()) as {
+      active_id: string;
+      items: Array<{
+        id: string;
+        name: string;
+        builtin: boolean;
+        active: boolean;
+        customized_count: number;
+      }>;
+    };
+    expect(initialList.active_id).toBe("default");
+    expect(initialList.items).toHaveLength(1);
+    expect(initialList.items[0]?.builtin).toBe(true);
+    expect(initialList.items[0]?.active).toBe(true);
+
+    // 2. Create a custom strategy with specific overrides
+    const createRes = await app.request("/api/prompt-strategies", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "深度价值策略",
+        description: "强调自由现金流与安全边际",
+        overrides: {
+          "rules.shared": "【策略A专属规则】始终优先核查自由现金流质量。",
+          "step.product.focus": "【策略A产品重点】评估产品长期生命周期与护城河。",
+        },
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as {
+      active_id: string;
+      strategy: { id: string; name: string; active: boolean; customized_count: number };
+      items: Array<{ key: string; customized: boolean; value: string }>;
+    };
+    expect(created.active_id).toBe("default");
+    expect(created.strategy.active).toBe(false);
+    expect(created.strategy.customized_count).toBe(2);
+
+    // Duplicate name rejected with 409
+    const dupRes = await app.request("/api/prompt-strategies", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "深度价值策略" }),
+    });
+    expect(dupRes.status).toBe(409);
+
+    // Clone from custom strategy and activate
+    const cloneRes = await app.request("/api/prompt-strategies", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "成长动量策略",
+        clone_from: created.strategy.id,
+        overrides: {
+          "step.plan.focus": "【成长策略规划】聚焦未来三年增速催化。",
+        },
+        activate: true,
+      }),
+    });
+    expect(cloneRes.status).toBe(201);
+    const cloned = (await cloneRes.json()) as {
+      active_id: string;
+      strategy: { id: string; name: string; active: boolean; customized_count: number };
+      items: Array<{ key: string; customized: boolean; value: string }>;
+    };
+    expect(cloned.active_id).toBe(cloned.strategy.id);
+    expect(cloned.strategy.active).toBe(true);
+    expect(cloned.strategy.customized_count).toBe(3);
+
+    // Backward-compatible GET /api/prompts reflects the newly active strategy
+    const activePromptsRes = await app.request("/api/prompts");
+    expect(activePromptsRes.status).toBe(200);
+    const activePromptsJson = (await activePromptsRes.json()) as {
+      strategy: { id: string; name: string };
+      items: Array<{ key: string; value: string; customized: boolean }>;
+    };
+    expect(activePromptsJson.strategy.id).toBe(cloned.strategy.id);
+    expect(activePromptsJson.items.find((i) => i.key === "step.plan.focus")?.value).toBe(
+      "【成长策略规划】聚焦未来三年增速催化。",
+    );
+
+    // Switch active strategy to created ("深度价值策略")
+    const activateRes = await app.request(
+      `/api/prompt-strategies/${created.strategy.id}/activate`,
+      { method: "POST" },
+    );
+    expect(activateRes.status).toBe(200);
+    const activated = (await activateRes.json()) as {
+      active_id: string;
+      strategy: { id: string; active: boolean };
+    };
+    expect(activated.active_id).toBe(created.strategy.id);
+    expect(activated.strategy.active).toBe(true);
+
+    // Launch a job -> automatically uses active strategy and injects its prompts into LLM instructions
+    const jobRes = await app.request("/api/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ symbol: "NVDA", question: "检验策略切换" }),
+    });
+    expect(jobRes.status).toBe(200);
+    const { id: jobId } = (await jobRes.json()) as { id: string };
+    const { job: completedJob } = await readFinalSseJob(app, jobId);
+    expect(completedJob.status).toBe("Completed");
+    expect(completedJob.strategy_id).toBe(created.strategy.id);
+    expect(completedJob.strategy_name).toBe("深度价值策略");
+    expect(completedJob.prompts?.["rules.shared"]).toContain("【策略A专属规则】");
+    expect(observedInstructions.some((ins) => ins.includes("【策略A专属规则】"))).toBe(true);
+    expect(observedInstructions.some((ins) => ins.includes("【策略A产品重点】"))).toBe(true);
+
+    // Job summary list exposes strategy_id and strategy_name
+    const jobsList = (await (await app.request("/api/jobs")).json()) as Array<{
+      id: string;
+      strategy_id?: string;
+      strategy_name?: string;
+    }>;
+    const listedJob = jobsList.find((j) => j.id === jobId);
+    expect(listedJob?.strategy_id).toBe(created.strategy.id);
+    expect(listedJob?.strategy_name).toBe("深度价值策略");
+
+    // Nonexistent explicit strategy_id on POST /api/jobs returns 404
+    const badStrategyJob = await app.request("/api/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ symbol: "NVDA", strategy_id: "nonexistent-strategy" }),
+    });
+    expect(badStrategyJob.status).toBe(404);
+
+    // Reset single prompt & all prompts on a strategy
+    const resetOneRes = await app.request(
+      `/api/prompt-strategies/${created.strategy.id}/prompts/rules.shared`,
+      { method: "DELETE" },
+    );
+    expect(resetOneRes.status).toBe(200);
+    const afterResetOne = (await resetOneRes.json()) as {
+      strategy: { customized_count: number };
+    };
+    expect(afterResetOne.strategy.customized_count).toBe(1);
+
+    const resetAllRes = await app.request(`/api/prompt-strategies/${created.strategy.id}/prompts`, {
+      method: "DELETE",
+    });
+    expect(resetAllRes.status).toBe(200);
+    const afterResetAll = (await resetAllRes.json()) as {
+      strategy: { customized_count: number };
+    };
+    expect(afterResetAll.strategy.customized_count).toBe(0);
+
+    // Cannot delete built-in default strategy -> 409
+    const delBuiltin = await app.request("/api/prompt-strategies/default", { method: "DELETE" });
+    expect(delBuiltin.status).toBe(409);
+
+    // Deleting the active custom strategy succeeds and falls back active_id to "default"
+    const delActive = await app.request(`/api/prompt-strategies/${created.strategy.id}`, {
+      method: "DELETE",
+    });
+    expect(delActive.status).toBe(200);
+    const afterDel = (await delActive.json()) as {
+      active_id: string;
+      items: Array<{ id: string }>;
+    };
+    expect(afterDel.active_id).toBe("default");
+    expect(afterDel.items.some((s) => s.id === created.strategy.id)).toBe(false);
+
+    store.close();
+  });
 });

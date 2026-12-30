@@ -12,6 +12,7 @@ import type {
   MarketPrices,
   PeersSnapshot,
   ProfileSnapshot,
+  PromptStrategy,
   SearchCall,
   Settings,
 } from "../shared/contracts.js";
@@ -122,6 +123,32 @@ export interface LlmPort {
 // Persistence Port
 // ---------------------------------------------------------------------------
 
+export type StoreErrorCode = "NOT_FOUND" | "CONFLICT" | "INVALID";
+
+export class StoreError extends Error {
+  readonly code: StoreErrorCode;
+
+  constructor(code: StoreErrorCode, message: string) {
+    super(message);
+    this.name = "StoreError";
+    this.code = code;
+  }
+}
+
+export interface CreatePromptStrategyInput {
+  name: string;
+  description?: string;
+  cloneFrom?: string;
+  overrides?: Record<string, string>;
+  activate?: boolean;
+}
+
+export interface UpdatePromptStrategyInput {
+  name?: string;
+  description?: string;
+  overrides?: Record<string, string>;
+}
+
 export interface StorePort {
   close(): void;
   activeJobs(): JobRecord[];
@@ -134,6 +161,15 @@ export interface StorePort {
   loadPromptOverrides(): Record<string, string>;
   savePromptOverrides(overrides: Record<string, string>): Record<string, string>;
   resetPrompts(key?: string): Record<string, string>;
+  listPromptStrategies(): PromptStrategy[];
+  getActivePromptStrategyId(): string;
+  getPromptStrategy(strategyId: string): PromptStrategy | null;
+  getActivePromptStrategy(): PromptStrategy;
+  setActivePromptStrategy(strategyId: string): PromptStrategy;
+  createPromptStrategy(input: CreatePromptStrategyInput): PromptStrategy;
+  updatePromptStrategy(strategyId: string, patch: UpdatePromptStrategyInput): PromptStrategy;
+  resetPromptStrategyPrompts(strategyId: string, key?: string): PromptStrategy;
+  deletePromptStrategy(strategyId: string): { activeStrategyId: string };
 }
 
 // ---------------------------------------------------------------------------

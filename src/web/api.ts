@@ -3,7 +3,18 @@
  */
 
 import { ACTIVE_STATUSES, DONE_STATUSES } from "../shared/constants.js";
-import type { JobSummary } from "../shared/contracts.js";
+import type { JobSummary, PromptSpecItem, PromptStrategySummary } from "../shared/contracts.js";
+
+export interface PromptStrategiesResponse {
+  active_id: string;
+  items: PromptStrategySummary[];
+}
+
+export interface PromptStrategyDetailResponse {
+  active_id: string;
+  strategy: PromptStrategySummary;
+  items: PromptSpecItem[];
+}
 
 export interface SearchResultItem {
   symbol: string;

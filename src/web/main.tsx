@@ -5,13 +5,19 @@
 import { render } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { BRAND_FULL } from "../shared/constants.js";
-import type { JobRecord, JobSummary, SettingsResponse } from "../shared/contracts.js";
+import type {
+  JobRecord,
+  JobSummary,
+  PromptStrategySummary,
+  SettingsResponse,
+} from "../shared/contracts.js";
 import {
   api,
   ICON_PATHS,
   type IconName,
   isActiveStatus,
   isDoneStatus,
+  type PromptStrategiesResponse,
   type ResearchDraft,
 } from "./api.js";
 import { HistoryPage } from "./pages/History.js";
@@ -53,6 +59,7 @@ function App() {
   const [routeState, setRouteState] = useState<ParsedRoute>(parseHash);
   const [reloadTick, setReloadTick] = useState(0);
   const [cfg, setCfg] = useState<SettingsResponse | null>(null);
+  const [activeStrategy, setActiveStrategy] = useState<PromptStrategySummary | null>(null);
   const [jobs, setJobs] = useState<JobSummary[]>([]);
   const [activeJob, setActiveJob] = useState<JobRecord | null>(null);
   const [jobError, setJobError] = useState<string | null>(null);
@@ -73,6 +80,11 @@ function App() {
     setToast(message);
     if (toastTimerRef.current !== undefined) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(""), 4500);
+  }, []);
+
+  const syncStrategies = useCallback((res: PromptStrategiesResponse) => {
+    const active = res.items.find((s) => s.id === res.active_id) ?? res.items[0] ?? null;
+    setActiveStrategy(active);
   }, []);
 
   useEffect(() => {
@@ -98,10 +110,12 @@ function App() {
     const load = async () => {
       let fetchedCfg: SettingsResponse;
       let fetchedJobs: JobSummary[];
+      let fetchedStrategies: PromptStrategiesResponse | null = null;
       try {
-        [fetchedCfg, fetchedJobs] = await Promise.all([
+        [fetchedCfg, fetchedJobs, fetchedStrategies] = await Promise.all([
           api<SettingsResponse>("settings"),
           api<JobSummary[]>("jobs"),
+          api<PromptStrategiesResponse>("prompt-strategies").catch(() => null),
         ]);
       } catch {
         if (token === revisionRef.current) setOffline(true);
@@ -110,6 +124,9 @@ function App() {
       if (token !== revisionRef.current) return;
       setCfg(fetchedCfg);
       setJobs(fetchedJobs);
+      if (fetchedStrategies) {
+        syncStrategies(fetchedStrategies);
+      }
 
       const { page, param } = routeState;
       const needsJob =
@@ -139,7 +156,7 @@ function App() {
     };
 
     void load();
-  }, [routeState, reloadTick]);
+  }, [routeState, reloadTick, syncStrategies]);
 
   const toggleTheme = () => {
     const nextDark = !dark;
@@ -173,7 +190,14 @@ function App() {
       return <p class="empty">加载研究工作台…</p>;
     }
     if (page === "settings") {
-      return <SettingsPage cfg={cfg} onUpdated={setCfg} onNotice={showNotice} />;
+      return (
+        <SettingsPage
+          cfg={cfg}
+          onUpdated={setCfg}
+          onStrategiesUpdated={syncStrategies}
+          onNotice={showNotice}
+        />
+      );
     }
     if (page === "history") {
       return (
@@ -218,6 +242,7 @@ function App() {
     return (
       <HomePage
         cfg={cfg}
+        activeStrategy={activeStrategy}
         jobs={jobs}
         draft={draft}
         onConsumeDraft={() => setDraft(null)}

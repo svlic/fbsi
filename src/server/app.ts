@@ -12,12 +12,13 @@ import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { ancestors, createInitialSteps, extractTraceBundle, runWorkflow } from "../engine/index.js";
 import { exportReport } from "../exporters/index.js";
-import type {
-  ClockPort,
-  LlmPort,
-  MarketDataPort,
-  SearchResult,
-  StorePort,
+import {
+  type ClockPort,
+  type LlmPort,
+  type MarketDataPort,
+  type SearchResult,
+  StoreError,
+  type StorePort,
 } from "../ports/index.js";
 import { collectReferences } from "../shared/citations.js";
 import {
@@ -30,6 +31,10 @@ import {
 import {
   JobQuerySchema,
   type JobRecord,
+  type PromptStrategy,
+  PromptStrategyCreateSchema,
+  type PromptStrategySummary,
+  PromptStrategyUpdateSchema,
   PromptUpdateSchema,
   type ReportDoc,
   SettingsUpdateSchema,
@@ -154,6 +159,27 @@ function safeFilenamePart(value: string): string {
   return value.replace(/[^A-Za-z0-9._-]/g, "_");
 }
 
+function toStrategySummary(strategy: PromptStrategy, activeId: string): PromptStrategySummary {
+  return {
+    id: strategy.id,
+    name: strategy.name,
+    description: strategy.description,
+    builtin: strategy.builtin,
+    active: strategy.id === activeId,
+    customized_count: Object.keys(strategy.overrides).length,
+    created_at: strategy.created_at,
+    updated_at: strategy.updated_at,
+  };
+}
+
+function storeErrorStatus(err: unknown): 404 | 409 | 422 {
+  if (err instanceof StoreError) {
+    if (err.code === "NOT_FOUND") return 404;
+    if (err.code === "CONFLICT") return 409;
+  }
+  return 422;
+}
+
 async function parseJsonBody(req: Request): Promise<{ ok: true; data: unknown } | { ok: false }> {
   try {
     const data = await req.json();
@@ -230,7 +256,8 @@ export function createAppRuntime(deps: AppDeps): AppRuntime {
 
   const launch = (
     job: JobRecord,
-  ): { ok: true; id: string } | { ok: false; status: 400 | 409; detail: string } => {
+    strategyId?: string,
+  ): { ok: true; id: string } | { ok: false; status: 400 | 404 | 409; detail: string } => {
     const { config: cfg, secret: key } = deps.store.loadSettings();
     if (!(cfg.base && cfg.model && key)) {
       return {
@@ -258,13 +285,21 @@ export function createAppRuntime(deps: AppDeps): AppRuntime {
       };
     }
 
-    const overrides = deps.store.loadPromptOverrides();
+    const strategy = strategyId
+      ? deps.store.getPromptStrategy(strategyId)
+      : deps.store.getActivePromptStrategy();
+    if (!strategy) {
+      return { ok: false, status: 404, detail: "Prompt 策略不存在" };
+    }
+    const overrides = strategy.overrides;
     job.config = cfg;
+    job.strategy_id = strategy.id;
+    job.strategy_name = strategy.name;
     job.status = "Pending";
     job.end = null;
     delete job.error;
     if (Object.keys(overrides).length > 0) {
-      job.prompts = overrides;
+      job.prompts = { ...overrides };
     } else {
       delete job.prompts;
     }
@@ -369,10 +404,153 @@ export function createAppRuntime(deps: AppDeps): AppRuntime {
     return c.json({ ...latest.config, configured: Boolean(latest.secret) });
   });
 
-  // Prompts CRUD
+  const buildStrategyDetail = (strategy: PromptStrategy) => {
+    const activeId = deps.store.getActivePromptStrategyId();
+    return {
+      active_id: activeId,
+      strategy: toStrategySummary(strategy, activeId),
+      items: listPromptSpecs(strategy.overrides),
+    };
+  };
+
+  // Prompt Strategies CRUD & switching
+  app.get("/api/prompt-strategies", (c) => {
+    const activeId = deps.store.getActivePromptStrategyId();
+    const items = deps.store
+      .listPromptStrategies()
+      .map((strategy) => toStrategySummary(strategy, activeId));
+    return c.json({ active_id: activeId, items });
+  });
+
+  app.get("/api/prompt-strategies/:id", (c) => {
+    const strategy = deps.store.getPromptStrategy(c.req.param("id"));
+    if (!strategy) {
+      return c.json({ detail: "Prompt 策略不存在" }, 404);
+    }
+    return c.json(buildStrategyDetail(strategy));
+  });
+
+  app.post("/api/prompt-strategies", async (c) => {
+    const parsedBody = await parseJsonBody(c.req.raw);
+    if (!parsedBody.ok) {
+      return c.json({ detail: "请检查输入：JSON" }, 422);
+    }
+    const parsed = PromptStrategyCreateSchema.safeParse(parsedBody.data);
+    if (!parsed.success) {
+      return c.json({ detail: `请检查输入：${firstZodField(parsed.error.issues)}` }, 422);
+    }
+    try {
+      const created = deps.store.createPromptStrategy({
+        name: parsed.data.name,
+        description: parsed.data.description,
+        cloneFrom: parsed.data.clone_from,
+        overrides: parsed.data.overrides,
+        activate: parsed.data.activate,
+      });
+      return c.json(buildStrategyDetail(created), 201);
+    } catch (err) {
+      return c.json(
+        { detail: err instanceof Error ? err.message : "策略参数无效" },
+        storeErrorStatus(err),
+      );
+    }
+  });
+
+  app.put("/api/prompt-strategies/:id", async (c) => {
+    const parsedBody = await parseJsonBody(c.req.raw);
+    if (!parsedBody.ok) {
+      return c.json({ detail: "请检查输入：JSON" }, 422);
+    }
+    const parsed = PromptStrategyUpdateSchema.safeParse(parsedBody.data);
+    if (!parsed.success) {
+      return c.json({ detail: `请检查输入：${firstZodField(parsed.error.issues)}` }, 422);
+    }
+    try {
+      const updated = deps.store.updatePromptStrategy(c.req.param("id"), {
+        name: parsed.data.name,
+        description: parsed.data.description,
+        overrides: parsed.data.overrides,
+      });
+      return c.json(buildStrategyDetail(updated));
+    } catch (err) {
+      return c.json(
+        { detail: err instanceof Error ? err.message : "策略参数无效" },
+        storeErrorStatus(err),
+      );
+    }
+  });
+
+  app.post("/api/prompt-strategies/:id/activate", (c) => {
+    try {
+      const active = deps.store.setActivePromptStrategy(c.req.param("id"));
+      return c.json(buildStrategyDetail(active));
+    } catch (err) {
+      return c.json(
+        { detail: err instanceof Error ? err.message : "切换策略失败" },
+        storeErrorStatus(err),
+      );
+    }
+  });
+
+  app.delete("/api/prompt-strategies/:id", (c) => {
+    try {
+      const { activeStrategyId } = deps.store.deletePromptStrategy(c.req.param("id"));
+      const items = deps.store
+        .listPromptStrategies()
+        .map((strategy) => toStrategySummary(strategy, activeStrategyId));
+      return c.json({ active_id: activeStrategyId, items });
+    } catch (err) {
+      return c.json(
+        { detail: err instanceof Error ? err.message : "删除策略失败" },
+        storeErrorStatus(err),
+      );
+    }
+  });
+
+  app.delete("/api/prompt-strategies/:id/prompts", (c) => {
+    try {
+      const updated = deps.store.resetPromptStrategyPrompts(c.req.param("id"));
+      return c.json(buildStrategyDetail(updated));
+    } catch (err) {
+      return c.json(
+        { detail: err instanceof Error ? err.message : "重置策略 Prompt 失败" },
+        storeErrorStatus(err),
+      );
+    }
+  });
+
+  app.delete("/api/prompt-strategies/:id/prompts/:key{.*}", (c) => {
+    const rawKey = c.req.param("key");
+    let key: string;
+    try {
+      key = decodeURIComponent(rawKey);
+    } catch {
+      key = rawKey;
+    }
+    if (!Object.hasOwn(PROMPT_INDEX, key)) {
+      return c.json({ detail: "Prompt 配置项不存在" }, 404);
+    }
+    try {
+      const updated = deps.store.resetPromptStrategyPrompts(c.req.param("id"), key);
+      return c.json(buildStrategyDetail(updated));
+    } catch (err) {
+      return c.json(
+        { detail: err instanceof Error ? err.message : "重置策略 Prompt 失败" },
+        storeErrorStatus(err),
+      );
+    }
+  });
+
+  // Prompts CRUD (operates on ?strategy=<id> or currently active strategy)
   app.get("/api/prompts", (c) => {
-    const overrides = deps.store.loadPromptOverrides();
-    return c.json({ items: listPromptSpecs(overrides) });
+    const strategyParam = c.req.query("strategy");
+    const strategy = strategyParam
+      ? deps.store.getPromptStrategy(strategyParam)
+      : deps.store.getActivePromptStrategy();
+    if (!strategy) {
+      return c.json({ detail: "Prompt 策略不存在" }, 404);
+    }
+    return c.json(buildStrategyDetail(strategy));
   });
 
   app.put("/api/prompts", async (c) => {
@@ -384,17 +562,33 @@ export function createAppRuntime(deps: AppDeps): AppRuntime {
     if (!parsed.success) {
       return c.json({ detail: `请检查输入：${firstZodField(parsed.error.issues)}` }, 422);
     }
+    const strategyParam = c.req.query("strategy");
+    const targetId = strategyParam || deps.store.getActivePromptStrategyId();
     try {
-      const overrides = deps.store.savePromptOverrides(parsed.data.overrides);
-      return c.json({ items: listPromptSpecs(overrides) });
+      const updated = deps.store.updatePromptStrategy(targetId, {
+        overrides: parsed.data.overrides,
+      });
+      return c.json(buildStrategyDetail(updated));
     } catch (err) {
-      return c.json({ detail: err instanceof Error ? err.message : "Prompt 参数无效" }, 422);
+      return c.json(
+        { detail: err instanceof Error ? err.message : "Prompt 参数无效" },
+        storeErrorStatus(err),
+      );
     }
   });
 
   app.delete("/api/prompts", (c) => {
-    const overrides = deps.store.resetPrompts();
-    return c.json({ items: listPromptSpecs(overrides) });
+    const strategyParam = c.req.query("strategy");
+    const targetId = strategyParam || deps.store.getActivePromptStrategyId();
+    try {
+      const updated = deps.store.resetPromptStrategyPrompts(targetId);
+      return c.json(buildStrategyDetail(updated));
+    } catch (err) {
+      return c.json(
+        { detail: err instanceof Error ? err.message : "重置 Prompt 失败" },
+        storeErrorStatus(err),
+      );
+    }
   });
 
   app.delete("/api/prompts/:key{.*}", (c) => {
@@ -408,8 +602,17 @@ export function createAppRuntime(deps: AppDeps): AppRuntime {
     if (!Object.hasOwn(PROMPT_INDEX, key)) {
       return c.json({ detail: "Prompt 配置项不存在" }, 404);
     }
-    const overrides = deps.store.resetPrompts(key);
-    return c.json({ items: listPromptSpecs(overrides) });
+    const strategyParam = c.req.query("strategy");
+    const targetId = strategyParam || deps.store.getActivePromptStrategyId();
+    try {
+      const updated = deps.store.resetPromptStrategyPrompts(targetId, key);
+      return c.json(buildStrategyDetail(updated));
+    } catch (err) {
+      return c.json(
+        { detail: err instanceof Error ? err.message : "重置 Prompt 失败" },
+        storeErrorStatus(err),
+      );
+    }
   });
 
   // Market symbol search
@@ -471,7 +674,7 @@ export function createAppRuntime(deps: AppDeps): AppRuntime {
       start: deps.clock.nowIso(),
       steps: createInitialSteps(),
     };
-    const launched = launch(job);
+    const launched = launch(job, query.strategy_id);
     if (!launched.ok) {
       return c.json({ detail: launched.detail }, launched.status);
     }
