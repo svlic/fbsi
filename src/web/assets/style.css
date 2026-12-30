@@ -137,23 +137,11 @@ nav a,
   gap: 6px;
   font-weight: 500;
 }
-.mode,
 .badge {
   font-size: 12px;
   border-radius: 6px;
   padding: 3px 9px;
   white-space: nowrap;
-}
-.mode {
-  border: 1px solid var(--line);
-  gap: 7px;
-}
-.mode:before {
-  content: "";
-  background: #d4a14e;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
 }
 main {
   position: relative;
@@ -774,13 +762,6 @@ figure summary {
   nav svg {
     display: none;
   }
-  .mode {
-    position: absolute;
-    right: 4%;
-    top: 70px;
-    z-index: 2;
-    font-size: 11px;
-  }
   .intro {
     padding: 75px 0 16px;
   }
@@ -922,9 +903,6 @@ figure summary {
   background: var(--soft);
   color: var(--accent);
   border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
-}
-.strategy-pill:hover {
-  border-color: var(--accent);
 }
 .prompts-panel {
   margin-top: 32px;

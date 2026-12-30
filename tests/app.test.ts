@@ -273,6 +273,10 @@ describe("FBSI Hono API", () => {
     expect(indexHtml).toContain("FBSI · 股票深度研究");
     expect(indexHtml).not.toContain("FBS AI Bot");
 
+    const settingsRedirect = await app.request("/settings");
+    expect(settingsRedirect.status).toBe(302);
+    expect(settingsRedirect.headers.get("location")).toBe("/#settings");
+
     const logo = await app.request("/static/logo.svg");
     expect(logo.status).toBe(200);
     expect(logo.headers.get("content-type")).toContain("image/svg+xml");

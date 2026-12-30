@@ -246,7 +246,6 @@ function App() {
         jobs={jobs}
         draft={draft}
         onConsumeDraft={() => setDraft(null)}
-        onSaveDraft={setDraft}
         onNotice={showNotice}
       />
     );
@@ -274,15 +273,9 @@ function App() {
               </a>
             </nav>
             <div class="grow" />
-            <a class="mode" href="#settings">
-              {cfg.configured ? "模型已配置" : "未配置模型"}
-            </a>
             <button type="button" id="theme" aria-label="切换主题" onClick={toggleTheme}>
               <NavIcon name={dark ? "sun" : "moon"} />
             </button>
-            <a href="#settings" aria-label="系统设置">
-              <NavIcon name="gear" />
-            </a>
           </>
         )}
       </header>

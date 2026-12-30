@@ -355,6 +355,8 @@ export function createAppRuntime(deps: AppDeps): AppRuntime {
     return c.html(html);
   });
 
+  app.get("/settings", (c) => c.redirect("/#settings"));
+
   app.get("/static/*", (c) => {
     const prefix = "/static/";
     const reqPath = c.req.path;

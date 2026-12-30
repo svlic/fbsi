@@ -93,7 +93,6 @@ export interface HomePageProps {
   jobs: JobSummary[];
   draft: ResearchDraft | null;
   onConsumeDraft: () => void;
-  onSaveDraft: (draft: ResearchDraft) => void;
   onNotice: (msg: string) => void;
 }
 
@@ -103,7 +102,6 @@ export function HomePage({
   jobs,
   draft,
   onConsumeDraft,
-  onSaveDraft,
   onNotice,
 }: HomePageProps) {
   const [symbol, setSymbol] = useState(draft?.symbol ?? "");
@@ -188,8 +186,7 @@ export function HomePage({
     e.preventDefault();
     if (delayRef.current) window.clearTimeout(delayRef.current);
     if (!cfg.configured) {
-      onSaveDraft({ symbol, question });
-      window.location.hash = "settings";
+      onNotice("模型服务暂未配置，暂无法开始研究");
       return;
     }
     if (submitting) return;
@@ -258,21 +255,12 @@ export function HomePage({
               <small>
                 {cfg.configured
                   ? "各角色独立联网，多轮搜索可能产生额外费用"
-                  : "开始研究前，请先配置模型和 API Key"}
+                  : "当前模型服务暂未配置"}
               </small>
-              {activeStrategy && (
-                <a class="strategy-pill" href="#settings" title="前往设置切换 Prompt 策略">
-                  策略：{activeStrategy.name}
-                </a>
-              )}
+              {activeStrategy && <span class="strategy-pill">策略：{activeStrategy.name}</span>}
             </div>
-            <button
-              type="submit"
-              class="primary"
-              formNoValidate={!cfg.configured}
-              disabled={submitting}
-            >
-              {cfg.configured ? "开始研究" : "配置模型"} <SvgIcon name="arrow" />
+            <button type="submit" class="primary" disabled={submitting}>
+              开始研究 <SvgIcon name="arrow" />
             </button>
           </div>
         </form>
