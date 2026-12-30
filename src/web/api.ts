@@ -25,6 +25,7 @@ export interface SearchResultItem {
 export interface ResearchDraft {
   symbol: string;
   question: string;
+  strategyId?: string;
 }
 
 export const STATUS_LABELS: Readonly<Record<string, string>> = {

@@ -89,7 +89,8 @@ function SvgIcon({ name }: { name: keyof typeof ICON_PATHS }) {
 
 export interface HomePageProps {
   cfg: SettingsResponse;
-  activeStrategy: PromptStrategySummary | null;
+  strategies: PromptStrategySummary[];
+  defaultStrategyId: string;
   jobs: JobSummary[];
   draft: ResearchDraft | null;
   onConsumeDraft: () => void;
@@ -98,7 +99,8 @@ export interface HomePageProps {
 
 export function HomePage({
   cfg,
-  activeStrategy,
+  strategies,
+  defaultStrategyId,
   jobs,
   draft,
   onConsumeDraft,
@@ -106,6 +108,9 @@ export function HomePage({
 }: HomePageProps) {
   const [symbol, setSymbol] = useState(draft?.symbol ?? "");
   const [question, setQuestion] = useState(draft?.question ?? "");
+  const [selectedStrategyId, setSelectedStrategyId] = useState(
+    draft?.strategyId || defaultStrategyId || strategies[0]?.id || "",
+  );
   const [matchText, setMatchText] = useState("");
   const [choices, setChoices] = useState<SearchResultItem[]>([]);
   const [noMatch, setNoMatch] = useState(false);
@@ -116,6 +121,18 @@ export function HomePage({
   const questionRef = useRef<HTMLTextAreaElement>(null);
 
   latestQueryRef.current = symbol;
+
+  useEffect(() => {
+    if (strategies.length === 0) return;
+    if (!selectedStrategyId || !strategies.some((s) => s.id === selectedStrategyId)) {
+      setSelectedStrategyId(defaultStrategyId || strategies[0]!.id);
+    }
+  }, [strategies, defaultStrategyId, selectedStrategyId]);
+
+  const selectedStrategy = useMemo(
+    () => strategies.find((s) => s.id === selectedStrategyId) ?? strategies[0] ?? null,
+    [strategies, selectedStrategyId],
+  );
 
   const choose = (item: SearchResultItem) => {
     setSymbol(item.symbol);
@@ -151,6 +168,9 @@ export function HomePage({
   useEffect(() => {
     if (draft) {
       const sym = draft.symbol;
+      if (draft.strategyId) {
+        setSelectedStrategyId(draft.strategyId);
+      }
       onConsumeDraft();
       if (sym) {
         void lookup(sym, false);
@@ -197,6 +217,7 @@ export function HomePage({
       const result = await api<{ id: string }>("jobs", "POST", {
         symbol: picked.symbol,
         question,
+        ...(selectedStrategyId ? { strategy_id: selectedStrategyId } : {}),
       });
       window.location.hash = `live/${result.id}`;
     } catch (err) {
@@ -250,15 +271,33 @@ export function HomePage({
             value={question}
             onInput={(e) => setQuestion((e.currentTarget as HTMLTextAreaElement).value)}
           />
+          {strategies.length > 0 && (
+            <fieldset class="strategy-picker" id="strategy-picker">
+              <div class="row strategy-picker-head">
+                <span class="strategy-picker-label">研究策略</span>
+              </div>
+              <div class="strategy-pills">
+                {strategies.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    class={`strategy-option${selectedStrategyId === s.id ? " on" : ""}`}
+                    aria-pressed={selectedStrategyId === s.id}
+                    onClick={() => setSelectedStrategyId(s.id)}
+                  >
+                    {s.name}
+                  </button>
+                ))}
+              </div>
+              {selectedStrategy?.description && (
+                <small class="strategy-picker-desc">{selectedStrategy.description}</small>
+              )}
+            </fieldset>
+          )}
           <div class="row">
-            <div class="query-hint">
-              <small>
-                {cfg.configured
-                  ? "各角色独立联网，多轮搜索可能产生额外费用"
-                  : "当前模型服务暂未配置"}
-              </small>
-              {activeStrategy && <span class="strategy-pill">策略：{activeStrategy.name}</span>}
-            </div>
+            <small>
+              {cfg.configured ? "各角色独立联网，多轮搜索可能产生额外费用" : "当前模型服务暂未配置"}
+            </small>
             <button type="submit" class="primary" disabled={submitting}>
               开始研究 <SvgIcon name="arrow" />
             </button>

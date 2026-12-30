@@ -66,11 +66,20 @@ export const PROMPT_KEYS: ReadonlySet<string> = new Set([
 
 export type PromptOverrideValidator = (overrides: Record<string, string>) => Record<string, string>;
 
+export interface BuiltinStrategySeed {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly overrides: Readonly<Record<string, string>>;
+}
+
 export interface SqliteStoreOptions {
   /** Optional custom prompt override validator (e.g. from `steps/registry.ts`). */
   validateOverrides?: PromptOverrideValidator;
   /** Optional default prompt texts so values equal to default are treated as reset. */
   defaultPrompts?: Readonly<Record<string, string>>;
+  /** Optional built-in preset strategies seeded alongside `default` and restored on reset. */
+  builtinStrategies?: readonly BuiltinStrategySeed[];
 }
 
 interface StrategyRow {
@@ -203,6 +212,7 @@ export class SqliteStore implements StorePort {
   readonly dbPath: string;
   readonly clock: ClockPort;
   private readonly validateOverridesFn: PromptOverrideValidator;
+  private readonly builtinPresets: ReadonlyMap<string, BuiltinStrategySeed>;
 
   constructor(
     db: DatabaseSync,
@@ -216,6 +226,11 @@ export class SqliteStore implements StorePort {
     this.validateOverridesFn =
       options?.validateOverrides ??
       ((overrides) => validatePromptOverrides(overrides, options?.defaultPrompts));
+    const presetMap = new Map<string, BuiltinStrategySeed>();
+    for (const preset of options?.builtinStrategies ?? []) {
+      presetMap.set(preset.id, preset);
+    }
+    this.builtinPresets = presetMap;
     this.ensurePromptStrategies();
   }
 
@@ -269,6 +284,12 @@ export class SqliteStore implements StorePort {
           legacyOverrides[row.key] = row.value.trim();
         }
       }
+      const defaultPreset = this.builtinPresets.get(DEFAULT_STRATEGY_ID);
+      const initialDefaultOverrides =
+        Object.keys(legacyOverrides).length > 0
+          ? legacyOverrides
+          : { ...(defaultPreset?.overrides ?? {}) };
+
       this.db.exec("BEGIN");
       try {
         this.db
@@ -277,9 +298,9 @@ export class SqliteStore implements StorePort {
           )
           .run(
             DEFAULT_STRATEGY_ID,
-            DEFAULT_STRATEGY_NAME,
-            DEFAULT_STRATEGY_DESCRIPTION,
-            stringifyStrictJson(legacyOverrides),
+            defaultPreset?.name ?? DEFAULT_STRATEGY_NAME,
+            defaultPreset?.description ?? DEFAULT_STRATEGY_DESCRIPTION,
+            stringifyStrictJson(initialDefaultOverrides),
             nowIso,
             nowIso,
           );
@@ -291,7 +312,26 @@ export class SqliteStore implements StorePort {
         this.db.exec("ROLLBACK");
         throw err;
       }
-      return;
+    }
+
+    for (const preset of this.builtinPresets.values()) {
+      if (preset.id === DEFAULT_STRATEGY_ID) continue;
+      const exists = this.db.prepare("SELECT 1 FROM prompt_strategies WHERE id = ?").get(preset.id);
+      if (!exists) {
+        const cleanedOverrides = this.validateOverridesFn({ ...preset.overrides });
+        this.db
+          .prepare(
+            "INSERT INTO prompt_strategies(id, name, description, overrides, builtin, created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?)",
+          )
+          .run(
+            preset.id,
+            preset.name,
+            preset.description,
+            stringifyStrictJson(cleanedOverrides),
+            nowIso,
+            nowIso,
+          );
+      }
     }
 
     const stateRow = this.db
@@ -307,7 +347,7 @@ export class SqliteStore implements StorePort {
     if (!activeExists) {
       const fallback = this.db
         .prepare(
-          "SELECT id FROM prompt_strategies ORDER BY builtin DESC, created_at ASC, rowid ASC LIMIT 1",
+          "SELECT id FROM prompt_strategies ORDER BY CASE WHEN id = 'default' THEN 0 WHEN builtin = 1 THEN 1 ELSE 2 END, created_at ASC, rowid ASC LIMIT 1",
         )
         .get() as { id: string };
       this.db
@@ -412,7 +452,7 @@ export class SqliteStore implements StorePort {
   listPromptStrategies(): PromptStrategy[] {
     const rows = this.db
       .prepare(
-        "SELECT id, name, description, overrides, builtin, created_at, updated_at FROM prompt_strategies ORDER BY builtin DESC, created_at ASC, rowid ASC",
+        "SELECT id, name, description, overrides, builtin, created_at, updated_at FROM prompt_strategies ORDER BY CASE WHEN id = 'default' THEN 0 WHEN builtin = 1 THEN 1 ELSE 2 END, created_at ASC, rowid ASC",
       )
       .all() as unknown as StrategyRow[];
     return rows.map(rowToStrategy);
@@ -525,9 +565,17 @@ export class SqliteStore implements StorePort {
     const nextOverrides = { ...existing.overrides };
     if (patch.overrides !== undefined) {
       const cleaned = this.validateOverridesFn(patch.overrides);
-      for (const key of Object.keys(patch.overrides)) {
+      const presetOverrides = this.builtinPresets.get(existing.id)?.overrides;
+      for (const [key, rawValue] of Object.entries(patch.overrides)) {
         if (Object.hasOwn(cleaned, key)) {
           nextOverrides[key] = cleaned[key];
+        } else if (
+          typeof rawValue === "string" &&
+          rawValue.trim() === "" &&
+          presetOverrides &&
+          Object.hasOwn(presetOverrides, key)
+        ) {
+          nextOverrides[key] = presetOverrides[key];
         } else {
           delete nextOverrides[key];
         }
@@ -550,9 +598,17 @@ export class SqliteStore implements StorePort {
       throw new StoreError("NOT_FOUND", "Prompt 策略不存在");
     }
 
-    const nextOverrides = key === undefined ? {} : { ...existing.overrides };
-    if (key !== undefined) {
-      delete nextOverrides[key];
+    const presetOverrides = this.builtinPresets.get(existing.id)?.overrides;
+    let nextOverrides: Record<string, string>;
+    if (key === undefined) {
+      nextOverrides = presetOverrides ? { ...presetOverrides } : {};
+    } else {
+      nextOverrides = { ...existing.overrides };
+      if (presetOverrides && Object.hasOwn(presetOverrides, key)) {
+        nextOverrides[key] = presetOverrides[key];
+      } else {
+        delete nextOverrides[key];
+      }
     }
 
     const nowIso = this.clock.nowIso();
@@ -569,7 +625,7 @@ export class SqliteStore implements StorePort {
       throw new StoreError("NOT_FOUND", "Prompt 策略不存在");
     }
     if (existing.builtin) {
-      throw new StoreError("CONFLICT", "内置默认策略不可删除");
+      throw new StoreError("CONFLICT", "内置策略不可删除");
     }
 
     const activeId = this.getActivePromptStrategyId();
@@ -579,7 +635,7 @@ export class SqliteStore implements StorePort {
       if (activeId === existing.id) {
         const fallback = this.db
           .prepare(
-            "SELECT id FROM prompt_strategies ORDER BY builtin DESC, created_at ASC, rowid ASC LIMIT 1",
+            "SELECT id FROM prompt_strategies ORDER BY CASE WHEN id = 'default' THEN 0 WHEN builtin = 1 THEN 1 ELSE 2 END, created_at ASC, rowid ASC LIMIT 1",
           )
           .get() as { id: string } | undefined;
         const nextActiveId = fallback?.id ?? DEFAULT_STRATEGY_ID;

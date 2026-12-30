@@ -24,14 +24,24 @@ import type {
   ProfileSnapshot,
   TraceBundle,
 } from "../src/shared/contracts.js";
-import { DEFAULT_PROMPTS, SCOPES, type StepKey } from "../src/steps/index.js";
+import {
+  BUILTIN_STRATEGY_PRESETS,
+  DEFAULT_PROMPTS,
+  QUALITY_COMPOUNDER_STRATEGY_ID,
+  SCOPES,
+  type StepKey,
+  VALUE_REVERSION_STRATEGY_ID,
+} from "../src/steps/index.js";
 
 const tempDirs: string[] = [];
 
 function createTempStore(clock: ClockPort): StorePort {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fbsi-app-test-"));
   tempDirs.push(dir);
-  return openSqliteStore(dir, clock, { defaultPrompts: DEFAULT_PROMPTS });
+  return openSqliteStore(dir, clock, {
+    defaultPrompts: DEFAULT_PROMPTS,
+    builtinStrategies: BUILTIN_STRATEGY_PRESETS,
+  });
 }
 
 afterEach(() => {
@@ -837,7 +847,7 @@ describe("FBSI Hono API", () => {
     });
     await configureApp(app);
 
-    // 1. List initial strategies -> built-in default is active
+    // 1. List initial strategies -> 3 built-in strategies (default + 2 presets), default is active
     const listRes = await app.request("/api/prompt-strategies");
     expect(listRes.status).toBe(200);
     const initialList = (await listRes.json()) as {
@@ -851,9 +861,62 @@ describe("FBSI Hono API", () => {
       }>;
     };
     expect(initialList.active_id).toBe("default");
-    expect(initialList.items).toHaveLength(1);
-    expect(initialList.items[0]?.builtin).toBe(true);
+    expect(initialList.items.map((s) => s.id)).toEqual([
+      "default",
+      QUALITY_COMPOUNDER_STRATEGY_ID,
+      VALUE_REVERSION_STRATEGY_ID,
+    ]);
+    expect(initialList.items.every((s) => s.builtin && s.customized_count === 0)).toBe(true);
     expect(initialList.items[0]?.active).toBe(true);
+
+    // Preset prompts are populated & resetting restores preset baseline (customized_count stays 0)
+    const qcEditRes = await app.request(
+      `/api/prompt-strategies/${QUALITY_COMPOUNDER_STRATEGY_ID}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ overrides: { "rules.shared": "微调 Quality Compounder 规则" } }),
+      },
+    );
+    expect(qcEditRes.status).toBe(200);
+    const qcEdited = (await qcEditRes.json()) as {
+      strategy: { customized_count: number };
+      items: Array<{ key: string; customized: boolean; value: string }>;
+    };
+    expect(qcEdited.strategy.customized_count).toBe(1);
+    expect(qcEdited.items.find((i) => i.key === "rules.shared")?.customized).toBe(true);
+
+    const qcResetRes = await app.request(
+      `/api/prompt-strategies/${QUALITY_COMPOUNDER_STRATEGY_ID}/prompts/rules.shared`,
+      { method: "DELETE" },
+    );
+    expect(qcResetRes.status).toBe(200);
+    const qcReset = (await qcResetRes.json()) as {
+      strategy: { customized_count: number };
+      items: Array<{ key: string; customized: boolean; value: string }>;
+    };
+    expect(qcReset.strategy.customized_count).toBe(0);
+    expect(qcReset.items.find((i) => i.key === "rules.shared")?.value).toContain(
+      "Quality Compounder",
+    );
+
+    // Frontend selects a non-default preset ("value_reversion") explicitly on POST /api/jobs
+    const vrJobRes = await app.request("/api/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        symbol: "NVDA",
+        question: "使用价值回归策略研究",
+        strategy_id: VALUE_REVERSION_STRATEGY_ID,
+      }),
+    });
+    expect(vrJobRes.status).toBe(200);
+    const { id: vrJobId } = (await vrJobRes.json()) as { id: string };
+    const { job: vrJob } = await readFinalSseJob(app, vrJobId);
+    expect(vrJob.status).toBe("Completed");
+    expect(vrJob.strategy_id).toBe(VALUE_REVERSION_STRATEGY_ID);
+    expect(vrJob.strategy_name).toBe("价值回归策略");
+    expect(observedInstructions.some((ins) => ins.includes("价值回归"))).toBe(true);
 
     // 2. Create a custom strategy with specific overrides
     const createRes = await app.request("/api/prompt-strategies", {

@@ -199,9 +199,9 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
       if (selectedStrategyId === strategyId) {
         syncDraftsFromItems(res.items);
       }
-      onNotice(`已切换当前生效策略为「${res.strategy.name}」`);
+      onNotice(`已将「${res.strategy.name}」设为前台默认策略`);
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : "切换策略失败");
+      onNotice(err instanceof Error ? err.message : "设置默认策略失败");
     } finally {
       setBusyStrategy(false);
     }
@@ -218,7 +218,7 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
       setNewDescription("");
       setCloneFromId("");
     }
-    setActivateOnCreate(true);
+    setActivateOnCreate(false);
     setShowCreateForm(true);
   };
 
@@ -247,8 +247,8 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
       setCloneFromId("");
       onNotice(
         activateOnCreate
-          ? `已创建并启用策略「${created.strategy.name}」`
-          : `已创建策略「${created.strategy.name}」`,
+          ? `已创建策略「${created.strategy.name}」并设为前台默认`
+          : `已创建策略「${created.strategy.name}」，现在可在前台选择使用`,
       );
       await loadStrategies(created.strategy.id);
     } catch (err) {
@@ -300,7 +300,7 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
   const handleDeleteStrategy = async (strategy: PromptStrategySummary) => {
     if (strategy.builtin || busyStrategy) return;
     const confirmText = strategy.active
-      ? `确认永久删除当前生效策略「${strategy.name}」？删除后将自动切回默认策略。`
+      ? `确认永久删除前台默认策略「${strategy.name}」？删除后将自动切回默认策略。`
       : `确认永久删除策略「${strategy.name}」及其全部 Prompt 配置？`;
     if (!window.confirm(confirmText)) return;
     setBusyStrategy(true);
@@ -315,7 +315,7 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
       onStrategiesUpdated?.(res);
       onNotice(
         strategy.active
-          ? `已删除策略「${strategy.name}」，并自动切换回默认策略`
+          ? `已删除策略「${strategy.name}」，前台默认已切回默认策略`
           : `已删除策略「${strategy.name}」`,
       );
       await loadStrategyDetail(res.active_id);
@@ -348,7 +348,7 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
       onStrategiesUpdated?.(list);
       onNotice(
         alsoActivate
-          ? `已保存并启用策略「${updated.strategy.name}」`
+          ? `已保存策略「${updated.strategy.name}」并设为前台默认`
           : `策略「${updated.strategy.name}」的 Prompt 配置已保存`,
       );
     } catch (err) {
@@ -357,6 +357,10 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
       setSavingPrompts(false);
     }
   };
+
+  const isSelectedBuiltinPreset = Boolean(
+    selectedStrategy?.builtin && selectedStrategy.id !== "default",
+  );
 
   const handleResetPrompt = async (promptKey: string) => {
     if (!selectedStrategyId) return;
@@ -369,7 +373,7 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
       const list = await api<PromptStrategiesResponse>("prompt-strategies");
       setStrategies(list.items);
       onStrategiesUpdated?.(list);
-      onNotice("已恢复该项默认 Prompt");
+      onNotice(isSelectedBuiltinPreset ? "已恢复该项预设 Prompt" : "已恢复该项默认 Prompt");
     } catch (err) {
       onNotice(err instanceof Error ? err.message : "恢复默认失败");
     }
@@ -377,7 +381,10 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
 
   const handleResetAllPrompts = async () => {
     if (!selectedStrategy) return;
-    if (!window.confirm(`确认将策略「${selectedStrategy.name}」的全部 Prompt 恢复为系统默认值？`)) {
+    const promptText = isSelectedBuiltinPreset
+      ? `确认将策略「${selectedStrategy.name}」的全部 Prompt 恢复为该策略的内置预设模板？`
+      : `确认将策略「${selectedStrategy.name}」的全部 Prompt 恢复为系统默认值？`;
+    if (!window.confirm(promptText)) {
       return;
     }
     try {
@@ -389,7 +396,11 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
       const list = await api<PromptStrategiesResponse>("prompt-strategies");
       setStrategies(list.items);
       onStrategiesUpdated?.(list);
-      onNotice(`策略「${selectedStrategy.name}」已全部恢复默认 Prompt`);
+      onNotice(
+        isSelectedBuiltinPreset
+          ? `策略「${selectedStrategy.name}」已全部恢复内置预设 Prompt`
+          : `策略「${selectedStrategy.name}」已全部恢复默认 Prompt`,
+      );
     } catch (err) {
       onNotice(err instanceof Error ? err.message : "全部恢复默认失败");
     }
@@ -576,7 +587,7 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
 
       <section id="prompts-panel" class="prompts-panel">
         <div class="row">
-          <h3>Prompt 策略与模板配置</h3>
+          <h3>Prompt 策略配置</h3>
           <button
             type="button"
             class="outline"
@@ -588,12 +599,12 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
           </button>
         </div>
         <p>
-          每个策略对应一套完整的 Prompt
-          配置（通用规范、节点职责、估值方法）。可在下方切换当前生效策略，切换后对新发起或恢复的研究立即生效。
+          在此配置各个研究策略对应的整套 Prompt
+          模板（通用规范、节点职责、估值方法）。新建研究时可在前台直接选择任意策略；标记为「前台默认」的策略将作为前台默认选中项。
           {activeStrategy && (
             <>
               {" "}
-              当前生效：<b>{activeStrategy.name}</b>
+              前台默认：<b>{activeStrategy.name}</b>
             </>
           )}
         </p>
@@ -604,6 +615,7 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
           <div class="strategy-grid" id="strategy-list">
             {strategies.map((s) => {
               const isSelected = s.id === selectedStrategyId;
+              const isBuiltinPreset = s.builtin && s.id !== "default";
               return (
                 <div
                   key={s.id}
@@ -618,17 +630,25 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
                     <div class="row strategy-card-head">
                       <b class="strategy-name">{s.name}</b>
                       <div class="strategy-badges">
-                        {s.active && <span class="badge Completed">当前生效</span>}
-                        {s.builtin && <span class="badge">内置</span>}
+                        {s.active && <span class="badge Completed">前台默认</span>}
+                        {isBuiltinPreset ? (
+                          <span class="badge">内置预设</span>
+                        ) : (
+                          s.builtin && <span class="badge">系统默认</span>
+                        )}
                       </div>
                     </div>
                     {s.description && <small class="strategy-desc">{s.description}</small>}
                   </button>
                   <div class="row strategy-card-foot">
                     <small>
-                      {s.customized_count > 0
-                        ? `已自定义 ${s.customized_count} 项`
-                        : "全部使用默认模板"}
+                      {isBuiltinPreset
+                        ? s.customized_count > 0
+                          ? `内置预设 · 已微调 ${s.customized_count} 项`
+                          : "内置预设模板"
+                        : s.customized_count > 0
+                          ? `已自定义 ${s.customized_count} 项`
+                          : "全部使用默认模板"}
                     </small>
                     {!s.active && (
                       <button
@@ -637,7 +657,7 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
                         disabled={busyStrategy}
                         onClick={() => void handleActivateStrategy(s.id)}
                       >
-                        设为当前
+                        设为默认
                       </button>
                     )}
                   </div>
@@ -661,7 +681,7 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
                   name="strategy_name"
                   maxLength={60}
                   required
-                  placeholder="例如：深度价值 / 成长动量 / 精简快评"
+                  placeholder="例如：事件驱动 / 周期反转 / 精简快评"
                   value={newName}
                   onInput={(e) => setNewName((e.currentTarget as HTMLInputElement).value)}
                 />
@@ -676,7 +696,7 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
                   <option value="">系统默认模板（空白起步）</option>
                   {(strategies ?? []).map((s) => (
                     <option key={s.id} value={s.id}>
-                      复制策略：{s.name}（{s.customized_count} 项自定义）
+                      复制策略：{s.name}
                     </option>
                   ))}
                 </select>
@@ -687,7 +707,7 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
               <input
                 name="strategy_description"
                 maxLength={200}
-                placeholder="简要描述该策略的分析侧重点与适用场景"
+                placeholder="简要描述该策略的分析侧重点与适用场景（将在前台选择时展示）"
                 value={newDescription}
                 onInput={(e) => setNewDescription((e.currentTarget as HTMLInputElement).value)}
               />
@@ -698,7 +718,7 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
                 checked={activateOnCreate}
                 onChange={(e) => setActivateOnCreate((e.currentTarget as HTMLInputElement).checked)}
               />{" "}
-              创建后立即设为当前生效策略
+              创建后设为前台默认策略
             </label>
             <div class="strategy-form-actions">
               <button
@@ -721,12 +741,8 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
             <div class="row strategy-editor-head">
               <div>
                 <div class="row" style={{ justifyContent: "flex-start", gap: "8px" }}>
-                  <h4>正在编辑：{selectedStrategy.name}</h4>
-                  {selectedStrategy.active ? (
-                    <span class="badge Completed">当前生效</span>
-                  ) : (
-                    <span class="badge">未启用</span>
-                  )}
+                  <h4>正在配置：{selectedStrategy.name}</h4>
+                  {selectedStrategy.active && <span class="badge Completed">前台默认</span>}
                   {hasUnsavedPromptChanges && <span class="badge Partial">有未保存修改</span>}
                 </div>
                 {selectedStrategy.description && <small>{selectedStrategy.description}</small>}
@@ -739,7 +755,7 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
                     disabled={busyStrategy}
                     onClick={() => void handleActivateStrategy(selectedStrategy.id)}
                   >
-                    启用此策略
+                    设为前台默认
                   </button>
                 )}
                 <button
@@ -765,7 +781,7 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
                   disabled={busyStrategy || savingPrompts}
                   onClick={() => void handleResetAllPrompts()}
                 >
-                  全部恢复默认
+                  {isSelectedBuiltinPreset ? "全部恢复预设" : "全部恢复默认"}
                 </button>
                 {!selectedStrategy.builtin && (
                   <button
@@ -832,7 +848,8 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
                   <summary>
                     <b class="grow">{group}</b>
                     <small>
-                      {list.filter((x) => x.customized).length} / {list.length} 已自定义
+                      {list.filter((x) => x.customized).length} / {list.length}{" "}
+                      {isSelectedBuiltinPreset ? "已微调" : "已自定义"}
                     </small>
                   </summary>
                   {list.map((item) => (
@@ -840,14 +857,18 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
                       <div class="row">
                         <b>{item.label}</b>
                         <span class="grow" />
-                        {item.customized && <span class="badge Completed">已自定义</span>}
+                        {item.customized && (
+                          <span class="badge Completed">
+                            {isSelectedBuiltinPreset ? "已微调" : "已自定义"}
+                          </span>
+                        )}
                         {item.customized && (
                           <button
                             type="button"
                             class="outline"
                             onClick={() => void handleResetPrompt(item.key)}
                           >
-                            恢复默认
+                            {isSelectedBuiltinPreset ? "恢复预设" : "恢复默认"}
                           </button>
                         )}
                       </div>
@@ -875,7 +896,7 @@ export function SettingsPage({ cfg, onUpdated, onStrategiesUpdated, onNotice }: 
                     disabled={savingPrompts || busyStrategy}
                     onClick={() => void handleSavePrompts(true)}
                   >
-                    保存并启用此策略
+                    保存并设为前台默认
                   </button>
                 )}
                 <button

@@ -59,7 +59,8 @@ function App() {
   const [routeState, setRouteState] = useState<ParsedRoute>(parseHash);
   const [reloadTick, setReloadTick] = useState(0);
   const [cfg, setCfg] = useState<SettingsResponse | null>(null);
-  const [activeStrategy, setActiveStrategy] = useState<PromptStrategySummary | null>(null);
+  const [strategies, setStrategies] = useState<PromptStrategySummary[]>([]);
+  const [defaultStrategyId, setDefaultStrategyId] = useState<string>("");
   const [jobs, setJobs] = useState<JobSummary[]>([]);
   const [activeJob, setActiveJob] = useState<JobRecord | null>(null);
   const [jobError, setJobError] = useState<string | null>(null);
@@ -83,8 +84,8 @@ function App() {
   }, []);
 
   const syncStrategies = useCallback((res: PromptStrategiesResponse) => {
-    const active = res.items.find((s) => s.id === res.active_id) ?? res.items[0] ?? null;
-    setActiveStrategy(active);
+    setStrategies(res.items);
+    setDefaultStrategyId(res.active_id || res.items[0]?.id || "");
   }, []);
 
   useEffect(() => {
@@ -165,8 +166,12 @@ function App() {
     window.localStorage.theme = nextDark ? "dark" : "";
   };
 
-  const handleRedo = (job: Pick<JobSummary, "symbol" | "question">) => {
-    setDraft({ symbol: job.symbol, question: job.question ?? "" });
+  const handleRedo = (job: Pick<JobSummary, "symbol" | "question" | "strategy_id">) => {
+    setDraft({
+      symbol: job.symbol,
+      question: job.question ?? "",
+      strategyId: job.strategy_id,
+    });
     window.location.hash = "home";
   };
 
@@ -242,7 +247,8 @@ function App() {
     return (
       <HomePage
         cfg={cfg}
-        activeStrategy={activeStrategy}
+        strategies={strategies}
+        defaultStrategyId={defaultStrategyId}
         jobs={jobs}
         draft={draft}
         onConsumeDraft={() => setDraft(null)}

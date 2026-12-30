@@ -9,6 +9,7 @@ export {
   migrateReport,
 } from "./migrations.js";
 export {
+  type BuiltinStrategySeed,
   openSqliteStore,
   PROMPT_KEYS,
   type PromptOverrideValidator,

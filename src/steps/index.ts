@@ -1,6 +1,14 @@
 export { BUSINESS_FIELDS, businessStep, FINDINGS_COLUMNS } from "./business.js";
 export { INDUSTRY_FIELDS, industryStep, METHOD_RATIONALE_SPEC } from "./industry.js";
 export { normalizeTicker, PLAN_FIELDS, type PlanTopic, planStep } from "./plan.js";
+export {
+  BUILTIN_STRATEGY_PRESET_MAP,
+  BUILTIN_STRATEGY_PRESETS,
+  type BuiltinStrategyPreset,
+  getPresetDefaultPrompts,
+  QUALITY_COMPOUNDER_STRATEGY_ID,
+  VALUE_REVERSION_STRATEGY_ID,
+} from "./presets.js";
 export { PRODUCT_FIELDS, productStep } from "./product.js";
 export { QUALITY_FIELDS, qualityStep } from "./quality.js";
 export {

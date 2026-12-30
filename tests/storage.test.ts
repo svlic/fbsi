@@ -529,4 +529,71 @@ describe("SQLite Storage Adapter — CRUD, permissions, settings & prompt valida
       store.close();
     }
   });
+
+  it("seeds built-in Quality Compounder and Value Reversion presets idempotently and restores preset baselines on reset", async () => {
+    const {
+      BUILTIN_STRATEGY_PRESETS,
+      DEFAULT_PROMPTS,
+      QUALITY_COMPOUNDER_STRATEGY_ID,
+      VALUE_REVERSION_STRATEGY_ID,
+    } = await import("../src/steps/index.js");
+
+    const tmp = makeTempDir();
+    fs.copyFileSync(LEGACY_FIXTURE_DB, path.join(tmp, "research.db"));
+
+    const store = openSqliteStore(tmp, undefined, {
+      defaultPrompts: DEFAULT_PROMPTS,
+      builtinStrategies: BUILTIN_STRATEGY_PRESETS,
+    });
+    try {
+      const strategies = store.listPromptStrategies();
+      expect(strategies.map((s) => s.id)).toEqual([
+        "default",
+        QUALITY_COMPOUNDER_STRATEGY_ID,
+        VALUE_REVERSION_STRATEGY_ID,
+      ]);
+      expect(strategies.every((s) => s.builtin)).toBe(true);
+      expect(store.getActivePromptStrategyId()).toBe("default");
+      // Legacy prompt overrides on default preserved
+      expect(strategies[0]!.overrides["step.plan.focus"]).toBe("聚焦核心盈利驱动与同业可比边界。");
+
+      const qc = store.getPromptStrategy(QUALITY_COMPOUNDER_STRATEGY_ID)!;
+      const vr = store.getPromptStrategy(VALUE_REVERSION_STRATEGY_ID)!;
+      expect(qc.name).toBe("Quality Compounder 复利策略");
+      expect(vr.name).toBe("价值回归策略");
+      expect(qc.overrides["rules.shared"]).toContain("Quality Compounder");
+      expect(vr.overrides["rules.shared"]).toContain("价值回归");
+
+      // Built-in presets cannot be deleted
+      expect(() => store.deletePromptStrategy(QUALITY_COMPOUNDER_STRATEGY_ID)).toThrow("不可删除");
+      expect(() => store.deletePromptStrategy(VALUE_REVERSION_STRATEGY_ID)).toThrow("不可删除");
+
+      // Tweaking a preset prompt and resetting restores the preset's own prompt (not empty)
+      const originalQcShared = qc.overrides["rules.shared"]!;
+      store.updatePromptStrategy(QUALITY_COMPOUNDER_STRATEGY_ID, {
+        overrides: { "rules.shared": "微调后的复利共享规则" },
+      });
+      expect(
+        store.getPromptStrategy(QUALITY_COMPOUNDER_STRATEGY_ID)!.overrides["rules.shared"],
+      ).toBe("微调后的复利共享规则");
+
+      // Blank string restores preset baseline
+      store.updatePromptStrategy(QUALITY_COMPOUNDER_STRATEGY_ID, {
+        overrides: { "rules.shared": "   " },
+      });
+      expect(
+        store.getPromptStrategy(QUALITY_COMPOUNDER_STRATEGY_ID)!.overrides["rules.shared"],
+      ).toBe(originalQcShared);
+
+      // Explicit resetPromptStrategyPrompts restores full preset baseline
+      store.updatePromptStrategy(QUALITY_COMPOUNDER_STRATEGY_ID, {
+        overrides: { "step.plan.focus": "临时调整规划重点" },
+      });
+      const resetQc = store.resetPromptStrategyPrompts(QUALITY_COMPOUNDER_STRATEGY_ID);
+      expect(resetQc.overrides["step.plan.focus"]).toBe(qc.overrides["step.plan.focus"]);
+      expect(resetQc.overrides["rules.shared"]).toBe(originalQcShared);
+    } finally {
+      store.close();
+    }
+  });
 });

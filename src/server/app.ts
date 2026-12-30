@@ -39,7 +39,12 @@ import {
   type ReportDoc,
   SettingsUpdateSchema,
 } from "../shared/contracts.js";
-import { listPromptSpecs, PROMPT_INDEX } from "../steps/index.js";
+import {
+  DEFAULT_PROMPTS,
+  getPresetDefaultPrompts,
+  listPromptSpecs,
+  PROMPT_INDEX,
+} from "../steps/index.js";
 
 const ACTIVE_SET = new Set<string>(ACTIVE_STATUSES);
 const DONE_SET = new Set<string>(DONE_STATUSES);
@@ -160,13 +165,21 @@ function safeFilenamePart(value: string): string {
 }
 
 function toStrategySummary(strategy: PromptStrategy, activeId: string): PromptStrategySummary {
+  const baseline = getPresetDefaultPrompts(strategy.id);
+  let customizedCount = 0;
+  for (const key of Object.keys(DEFAULT_PROMPTS)) {
+    const effective = strategy.overrides[key] ?? DEFAULT_PROMPTS[key];
+    if (effective !== baseline[key]) {
+      customizedCount += 1;
+    }
+  }
   return {
     id: strategy.id,
     name: strategy.name,
     description: strategy.description,
     builtin: strategy.builtin,
     active: strategy.id === activeId,
-    customized_count: Object.keys(strategy.overrides).length,
+    customized_count: customizedCount,
     created_at: strategy.created_at,
     updated_at: strategy.updated_at,
   };
@@ -411,7 +424,7 @@ export function createAppRuntime(deps: AppDeps): AppRuntime {
     return {
       active_id: activeId,
       strategy: toStrategySummary(strategy, activeId),
-      items: listPromptSpecs(strategy.overrides),
+      items: listPromptSpecs(strategy.overrides, getPresetDefaultPrompts(strategy.id)),
     };
   };
 
@@ -698,10 +711,15 @@ export function createAppRuntime(deps: AppDeps): AppRuntime {
       return c.json({ detail: "不可重试此步骤" }, 400);
     }
 
+    const retryStrategyId =
+      job.strategy_id && deps.store.getPromptStrategy(job.strategy_id)
+        ? job.strategy_id
+        : undefined;
+
     const fresh = createInitialSteps();
     if ("news" in steps) {
       job.steps = fresh;
-      const launched = launch(job);
+      const launched = launch(job, retryStrategyId);
       if (!launched.ok) {
         return c.json({ detail: launched.detail }, launched.status);
       }
@@ -753,7 +771,7 @@ export function createAppRuntime(deps: AppDeps): AppRuntime {
       }
     }
 
-    const launched = launch(job);
+    const launched = launch(job, retryStrategyId);
     if (!launched.ok) {
       return c.json({ detail: launched.detail }, launched.status);
     }

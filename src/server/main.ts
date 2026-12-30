@@ -11,7 +11,7 @@ import { createMarketDataAdapter } from "../adapters/market/index.js";
 import { openSqliteStore } from "../adapters/storage/index.js";
 import { createSystemClock } from "../ports/index.js";
 import { BRAND_FULL, BRAND_SHORT } from "../shared/constants.js";
-import { DEFAULT_PROMPTS } from "../steps/index.js";
+import { BUILTIN_STRATEGY_PRESETS, DEFAULT_PROMPTS } from "../steps/index.js";
 import { createAppRuntime } from "./app.js";
 
 function parsePort(raw: string | undefined): number {
@@ -26,6 +26,7 @@ export function startServer() {
   const clock = createSystemClock();
   const store = openSqliteStore(undefined, clock, {
     defaultPrompts: DEFAULT_PROMPTS,
+    builtinStrategies: BUILTIN_STRATEGY_PRESETS,
   });
   const market = createMarketDataAdapter({ clock });
   const llm = createOpenAiResponsesAdapter();

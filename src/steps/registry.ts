@@ -470,17 +470,24 @@ export function resolvePrompts(overrides?: Record<string, string> | null): Recor
   return merged;
 }
 
-export function listPromptSpecs(overrides?: Record<string, string> | null): PromptSpecItem[] {
+export function listPromptSpecs(
+  overrides?: Record<string, string> | null,
+  basePrompts?: Readonly<Record<string, string>> | null,
+): PromptSpecItem[] {
   const active = overrides ?? {};
-  return PROMPT_SPECS.map((spec) => ({
-    key: spec.key,
-    group: spec.group,
-    label: spec.label,
-    description: spec.description,
-    default: spec.default,
-    value: active[spec.key] ?? spec.default,
-    customized: spec.key in active,
-  }));
+  return PROMPT_SPECS.map((spec) => {
+    const baseline = basePrompts?.[spec.key] ?? spec.default;
+    const value = active[spec.key] ?? spec.default;
+    return {
+      key: spec.key,
+      group: spec.group,
+      label: spec.label,
+      description: spec.description,
+      default: baseline,
+      value,
+      customized: value !== baseline,
+    };
+  });
 }
 
 export function scopeFor(
